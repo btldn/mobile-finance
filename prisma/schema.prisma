@@ -1,0 +1,45 @@
+datasource db {
+  provider = "postgresql"
+}
+
+model Budget {
+  id        Boolean  @id @default(true)
+  data      Json
+  revision  Int
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@map("budget")
+}
+
+model Session {
+  tokenHash String   @id @map("token_hash")
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
+
+  @@map("sessions")
+}
+
+model LoginLimit {
+  id        Boolean  @id @default(true)
+  attempts  Int
+  windowEnd DateTime @map("window_end") @db.Timestamptz(6)
+
+  @@map("login_limit")
+}
+
+model Receipt {
+  id          String   @id
+  date        DateTime @db.Date
+  operationId String   @unique @map("operation_id")
+  receipt     Json
+  types       Json
+
+  @@index([date], map: "receipts_date_idx")
+  @@map("receipts")
+}
+
+model ReceiptClassification {
+  id   Boolean @id @default(true)
+  data Json
+
+  @@map("receipt_classification")
+}

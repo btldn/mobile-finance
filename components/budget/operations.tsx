@@ -1,0 +1,361 @@
+import { useId, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
+import { format, isValid, parseISO } from 'date-fns'
+import { ru } from 'date-fns/locale'
+import { CategoryIcon, EmptyState, MoneySummary } from './presentation'
+import { ArrowDownLeft, CalendarDays, Pencil, PiggyBank, Plus, ReceiptText, Wallet } from 'lucide-react'
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog'
+import { Button } from '@/components/ui/button'
+import { Calendar } from '@/components/ui/calendar'
+import { Card, CardContent } from '@/components/ui/card'
+import { Field, FieldError, FieldLabel } from '@/components/ui/field'
+import { controlClass, Input } from '@/components/ui/input'
+import { NativeSelect } from '@/components/ui/native-select'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { formatDay, isExpense, kindLabels, money, parseMoney, type Budget, type Kind, type Operation } from '@/lib/budget'
+import { cn } from '@/lib/utils'
+import { MoneyInput } from './controls'
+import { MonthPicker } from './navigation'
+
+const desktopQuery = '(min-width: 48rem)'
+const earliestDate = '1900-01-01'
+const kindOptions = Object.entries(kindLabels)
+const transferIcons = {
+  income: { Icon: ArrowDownLeft, tone: 'bg-amount-surface' },
+  reserve: { Icon: Wallet, tone: 'bg-reserve-surface' },
+  savings: { Icon: PiggyBank, tone: 'bg-savings-surface' },
+}
+
+function subscribeToDesktop(change: () => void) {
+  const media = window.matchMedia(desktopQuery)
+  media.addEventListener('change', change)
+  return () => media.removeEventListener('change', change)
+}
+
+function OperationIcon({ kind, categoryId, className }: { kind: Kind; categoryId?: string; className?: string }) {
+  if (kind === 'expense' || kind === 'rent') {
+    return <CategoryIcon id={kind === 'rent' ? 'housing' : categoryId} className={className} />
+  }
+  const { Icon, tone } = transferIcons[kind]
+  return <span aria-hidden className={cn('grid size-11 shrink-0 place-items-center rounded-full', tone, className)}>
+    <Icon className="size-5" />
+  </span>
+}
+
+function monthEntries(budget: Budget, month: string) {
+  return budget.operations.filter(({ date }) => date.startsWith(month))
+    .sort((a, b) => b.date.localeCompare(a.date))
+}
+
+export function Operations({ budget, month, today, setMonth, editable, onEdit, onAdd, receiptOperationIds }: {
+  budget: Budget
+  month: string
+  today: string
+  setMonth: (month: string) => void
+  editable: boolean
+  onEdit: (operation: Operation) => void
+  onAdd: () => void
+  receiptOperationIds?: string[]
+}) {
+  const days = new Map<string, Operation[]>()
+  const totals = { income: 0, expenses: 0, savings: 0, reserve: 0 }
+  for (const entry of monthEntries(budget, month)) {
+    const day = days.get(entry.date)
+    if (day) day.push(entry)
+    else days.set(entry.date, [entry])
+    if (isExpense(entry.kind)) totals.expenses += entry.amount
+    else if (entry.kind === 'income' || entry.kind === 'savings' || entry.kind === 'reserve') totals[entry.kind] += entry.amount
+  }
+  const yesterday = new Date(Date.parse(today) - 86400000).toISOString().slice(0, 10)
+  return <div className="grid gap-4">
+    <MonthPicker month={month} onChange={setMonth} />
+    {!days.size ? <Card><EmptyState title="Пока нет операций">
+      {editable && <Button onClick={onAdd}><Plus />Добавить операцию</Button>}
+    </EmptyState></Card> : <>
+      <Card><CardContent className="grid gap-3">
+        <MoneySummary income={totals.income} expenses={totals.expenses} />
+        {(totals.savings > 0 || totals.reserve > 0) && <dl className="grid gap-2 border-t border-border pt-3">
+          {(['savings', 'reserve'] as const).map(kind => totals[kind] > 0 &&
+            <div key={kind} className="flex flex-wrap items-center justify-between gap-1">
+              <dt className="flex items-center gap-2"><OperationIcon kind={kind} className="size-7 [&>svg]:size-4" />{kindLabels[kind]}</dt>
+              <dd className="wrap-anywhere font-semibold tabular-nums">{money(totals[kind])}</dd>
+            </div>)}
+        </dl>}
+      </CardContent></Card>
+      {Array.from(days, ([date, operations]) => <section key={date} className="grid gap-2">
+        <h2 className="px-1 text-xl font-bold tracking-tight">
+          <time dateTime={date}>{date === today ? 'Сегодня' : date === yesterday ? 'Вчера' : formatDay(date)}</time>
+        </h2>
+        <Card className="px-4 sm:px-5">
+          <OperationRows budget={budget} operations={operations} editable={editable} onEdit={onEdit} receiptOperationIds={receiptOperationIds} />
+        </Card>
+      </section>)}
+    </>}
+  </div>
+}
+
+export function OperationList({ budget, month, limit }: { budget: Budget; month: string; limit: number }) {
+  const operations = monthEntries(budget, month).slice(0, limit)
+  return operations.length ? <OperationRows budget={budget} operations={operations} />
+    : <p className="py-4 text-center text-muted-foreground">За этот месяц операций пока нет.</p>
+}
+
+function OperationRows({ budget, operations, editable, onEdit, receiptOperationIds }: {
+  budget: Budget
+  operations: Operation[]
+  editable?: boolean
+  onEdit?: (operation: Operation) => void
+  receiptOperationIds?: string[]
+}) {
+  return <ul className="divide-y divide-border">
+    {operations.map((operation) => {
+      const category = budget.categories.find(({ id }) => id === operation.categoryId)
+      const hasReceipt = receiptOperationIds?.includes(operation.id)
+      const incoming = operation.kind === 'income'
+      const expense = isExpense(operation.kind)
+      const title = operation.note || category?.name || kindLabels[operation.kind]
+      const subtitle = onEdit ? (category?.name !== title && category?.name) || kindLabels[operation.kind] : formatDay(operation.date)
+      const amount = `${incoming ? '+' : expense ? '−' : ''}${money(operation.amount)}`
+      return <li key={operation.id} className={cn(
+        'grid items-center gap-x-2 py-3 sm:gap-x-4',
+        onEdit ? 'grid-cols-[auto_minmax(0,1fr)_auto] min-[420px]:grid-cols-[auto_minmax(0,1fr)_fit-content(40%)_auto]'
+          : 'grid-cols-[auto_minmax(0,1fr)_fit-content(45%)] lg:py-4',
+      )}>
+        <OperationIcon kind={operation.kind} categoryId={category?.id} className={onEdit ? 'max-[420px]:row-span-2' : undefined} />
+        <div className="min-w-0">
+          <p className="wrap-anywhere text-base font-semibold">{title}</p>
+          {subtitle !== title && <p className="wrap-anywhere text-xs text-muted-foreground">{subtitle}</p>}
+        </div>
+        <p className={cn('wrap-anywhere text-base font-bold tabular-nums', onEdit && 'max-[420px]:col-start-2', incoming && 'text-success', expense && 'text-destructive')}>{amount}</p>
+        {onEdit && <Button className="max-[420px]:col-start-3 max-[420px]:row-span-2 max-[420px]:row-start-1" variant="ghost" size="icon"
+          disabled={!editable && !hasReceipt} aria-label={`${hasReceipt ? 'Открыть чек' : 'Изменить операцию'} «${title}», ${amount}, ${formatDay(operation.date)}`}
+          onClick={() => onEdit(operation)}>{hasReceipt ? <ReceiptText /> : <Pencil />}</Button>}
+      </li>
+    })}
+  </ul>
+}
+
+function OperationSelect({ desktop, id, name, value, options, disabled, required, onChange }: {
+  desktop: boolean
+  id: string
+  name?: string
+  value: string
+  options: [string, string][]
+  disabled: boolean
+  required?: boolean
+  onChange: (value: string) => void
+}) {
+  if (!desktop) return <NativeSelect id={id} name={name} value={value} disabled={disabled} required={required}
+    onChange={(event) => onChange(event.target.value)}>
+    {options.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+  </NativeSelect>
+
+  return <Select name={name} value={value} disabled={disabled} required={required} onValueChange={onChange}>
+    <SelectTrigger id={id} aria-required={required}><SelectValue /></SelectTrigger>
+    <SelectContent>
+      {options.map(([key, label]) => <SelectItem key={key} value={key}>{label}</SelectItem>)}
+    </SelectContent>
+  </Select>
+}
+
+function OperationDatePicker({ id, labelId, value, today, disabled, onChange }: {
+  id: string
+  labelId: string
+  value: string
+  today: string
+  disabled: boolean
+  onChange: (value: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const parsed = parseISO(value)
+  const selected = isValid(parsed) ? parsed : undefined
+  const lastDate = parseISO(today)
+  const firstDate = parseISO(earliestDate)
+
+  return <Popover open={open} onOpenChange={setOpen}>
+    <PopoverTrigger id={id} type="button" disabled={disabled} aria-labelledby={`${labelId} ${id}-value`}
+      className={cn(controlClass, 'flex items-center justify-between gap-2 text-left')}>
+      <span id={`${id}-value`}>{selected ? format(selected, 'd MMMM yyyy', { locale: ru }) : 'Выбрать дату'}</span>
+      <CalendarDays className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+    </PopoverTrigger>
+    <PopoverContent aria-labelledby={labelId} onOpenAutoFocus={(event) => {
+      const panel = event.currentTarget
+      const day = panel instanceof HTMLElement ? panel.querySelector<HTMLButtonElement>('[data-day] button[tabindex="0"]') : null
+      if (day) {
+        event.preventDefault()
+        day.focus()
+      }
+    }}>
+      <Calendar mode="single" required autoFocus locale={ru} captionLayout="dropdown" navLayout="around"
+        defaultMonth={selected ?? lastDate} selected={selected} today={lastDate} startMonth={firstDate} endMonth={lastDate}
+        labels={{ labelPrevious: () => 'Предыдущий месяц', labelNext: () => 'Следующий месяц',
+          labelMonthDropdown: () => 'Месяц', labelYearDropdown: () => 'Год' }}
+        disabled={{ before: firstDate, after: lastDate }} onSelect={(next) => {
+          onChange(format(next, 'yyyy-MM-dd'))
+          setOpen(false)
+        }} />
+    </PopoverContent>
+  </Popover>
+}
+
+export function OperationForm({ budget, operation, exists, editable, busy, today, onCancel, onSave, onRemove }: {
+  budget: Budget
+  operation: Operation
+  exists: boolean
+  editable: boolean
+  busy: boolean
+  today: string
+  onCancel: () => void
+  onSave: (operation: Operation) => Promise<void>
+  onRemove: (operation: Operation) => Promise<void>
+}) {
+  const [kind, setKind] = useState(operation.kind)
+  const [date, setDate] = useState(operation.date)
+  const [categoryId, setCategoryId] = useState(() => defaultCategoryFor(operation.kind))
+  const [confirmedAmount, setConfirmedAmount] = useState(operation.amount)
+  const [step, setStep] = useState<1 | 2>(1)
+  const [returned, setReturned] = useState(false)
+  const [error, setError] = useState('')
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const formId = useId()
+  const stepHeading = useRef<HTMLHeadingElement>(null)
+  const amountError = step === 1 && !confirmDelete ? error : ''
+  const desktop = useSyncExternalStore(subscribeToDesktop, () => window.matchMedia(desktopQuery).matches, () => false)
+
+  function defaultCategoryFor(nextKind: Kind) {
+    const defaultId = nextKind === 'rent'
+      ? budget.templates.find((template) => template.kind === 'rent')?.categoryId
+      : budget.categories.find(({ id }) => !budget.templates.some((template) => template.categoryId === id))?.id
+    const category = nextKind === operation.kind ? operation.categoryId ?? defaultId : defaultId
+    return budget.categories.find(({ id }) => id === category)?.id ?? budget.categories[0]?.id ?? ''
+  }
+
+  function goToStep(next: 1 | 2) {
+    setError('')
+    if (next === 1) setReturned(true)
+    setStep(next)
+    requestAnimationFrame(() => stepHeading.current?.focus())
+  }
+
+  function toggleDelete(next: boolean) {
+    if (busy) return
+    setError('')
+    setConfirmDelete(next)
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setError('')
+    const form = new FormData(event.currentTarget)
+    try {
+      const amount = parseMoney(String(form.get('amount')))
+      if (!amount) throw new Error('Сумма операции должна быть больше нуля.')
+      if (step === 1) {
+        setConfirmedAmount(amount)
+        goToStep(2)
+        return
+      }
+      if (!date || date < earliestDate || date > today) throw new Error('Выбери дату операции от 1 января 1900 года до сегодня.')
+      if (isExpense(kind) && !budget.categories.some(({ id }) => id === categoryId)) throw new Error('Выбери категорию операции.')
+      await onSave({ ...operation, amount, kind, date, note: String(form.get('note')).trim(),
+        categoryId: isExpense(kind) ? categoryId : undefined })
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Не удалось сохранить операцию.')
+    }
+  }
+
+  async function remove() {
+    setError('')
+    try {
+      await onRemove(operation)
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Не удалось удалить операцию.')
+    }
+  }
+
+  return <AlertDialog open={confirmDelete} onOpenChange={toggleDelete}>
+    <form onSubmit={submit} noValidate={step === 1} className="grid gap-4">
+      <div aria-hidden className="grid grid-cols-2 gap-1">
+        <div className="h-1 rounded-full bg-primary" />
+        <div className={cn('h-1 rounded-full', step === 2 ? 'bg-primary' : 'bg-border')} />
+      </div>
+      <div className="-mx-1 overflow-hidden px-1 py-1">
+        <div className={step === 1 ? 'operation-step grid gap-4' : 'hidden'} data-direction={returned ? 'back' : undefined}>
+          <h3 ref={step === 1 ? stepHeading : undefined} tabIndex={-1} className="sr-only">
+            Шаг 1 из 2 · Тип и сумма
+          </h3>
+          <Field>
+            <FieldLabel htmlFor={`${formId}-kind`}>Тип</FieldLabel>
+            <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2">
+              <OperationIcon kind={kind} categoryId={operation.categoryId} />
+              <OperationSelect desktop={desktop} id={`${formId}-kind`} value={kind} options={kindOptions}
+                disabled={!editable || !!operation.event} onChange={(value) => {
+                  const nextKind = value as Kind
+                  setKind(nextKind)
+                  setCategoryId(defaultCategoryFor(nextKind))
+                }} />
+            </div>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={`${formId}-amount`}>Сумма, ₽</FieldLabel>
+            <MoneyInput id={`${formId}-amount`} name="amount" amount={operation.amount} disabled={!editable}
+              aria-invalid={!!amountError || undefined} aria-describedby={amountError ? `${formId}-amount-error` : undefined}
+              className="h-16 text-center text-2xl font-bold aria-invalid:border-destructive md:text-2xl" />
+            {amountError && <FieldError id={`${formId}-amount-error`}>{amountError}</FieldError>}
+          </Field>
+        </div>
+        <div className={step === 2 ? 'operation-step grid gap-4' : 'hidden'} data-direction="forward">
+          <h3 ref={step === 2 ? stepHeading : undefined} tabIndex={-1} className="sr-only">
+            Шаг 2 из 2 · Детали операции
+          </h3>
+          <div className={cn('flex flex-wrap items-center justify-between gap-2 rounded-2xl p-4 text-sm',
+            isExpense(kind) ? 'bg-expense-surface' : kind === 'income' ? 'bg-amount-surface' :
+              kind === 'reserve' ? 'bg-reserve-surface' : 'bg-savings-surface')}>
+            {kindLabels[kind]}<strong className="wrap-anywhere text-xl tabular-nums">{money(confirmedAmount)}</strong>
+          </div>
+          <Field>
+            <FieldLabel id={`${formId}-date-label`} htmlFor={`${formId}-date`}>Дата</FieldLabel>
+            {desktop ? <OperationDatePicker id={`${formId}-date`} labelId={`${formId}-date-label`}
+              value={date} today={today} disabled={!editable} onChange={setDate} />
+              : <Input id={`${formId}-date`} type="date" name="date" min={earliestDate} max={today}
+                value={date} onChange={(event) => setDate(event.target.value)} required disabled={!editable} />}
+          </Field>
+          {isExpense(kind) && <Field>
+            <FieldLabel htmlFor={`${formId}-category`}>Категория</FieldLabel>
+            <OperationSelect desktop={desktop} id={`${formId}-category`} name="category" value={categoryId}
+              options={budget.categories.map(({ id, name }) => [id, name])} onChange={setCategoryId} disabled={!editable} required />
+          </Field>}
+          <Field>
+            <FieldLabel htmlFor={`${formId}-note`}>Комментарий</FieldLabel>
+            <Input id={`${formId}-note`} name="note" defaultValue={operation.note} maxLength={240} disabled={!editable} />
+          </Field>
+        </div>
+      </div>
+      {step === 2 && !confirmDelete && error && <FieldError>{error}</FieldError>}
+      <div className="grid gap-2 sm:flex sm:justify-end">
+        <Button type="submit" disabled={!editable}>{step === 1 ? 'Далее' : 'Сохранить'}</Button>
+        {step === 1
+          ? <Button variant="outline" onClick={onCancel}>Отмена</Button>
+          : <Button variant="outline" onClick={() => goToStep(1)}>Назад</Button>}
+      </div>
+      {exists && <div className="border-t border-border pt-2 text-center">
+        <AlertDialogTrigger asChild>
+          <Button variant="destructive" disabled={!editable}>Удалить операцию</Button>
+        </AlertDialogTrigger>
+      </div>}
+    </form>
+    {exists && <AlertDialogContent>
+      <AlertDialogTitle>Удалить эту операцию?</AlertDialogTitle>
+      <p className="wrap-anywhere font-semibold tabular-nums">{kindLabels[operation.kind]} · {money(operation.amount)} · {formatDay(operation.date)}</p>
+      <AlertDialogDescription>{operation.event
+        ? 'Связанный пункт плана снова станет доступен для подтверждения.'
+        : 'Запись будет удалена из журнала операций.'}</AlertDialogDescription>
+      {error && <FieldError>{error}</FieldError>}
+      <AlertDialogFooter>
+        <AlertDialogCancel asChild><Button variant="outline" disabled={busy}>Отмена</Button></AlertDialogCancel>
+        <Button variant="destructive-solid"
+          onClick={remove} disabled={!editable}>Удалить операцию</Button>
+      </AlertDialogFooter>
+    </AlertDialogContent>}
+  </AlertDialog>
+}

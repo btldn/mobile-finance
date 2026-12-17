@@ -1,0 +1,9 @@
+node_modules/
+.npm-cache/
+.local/
+.next/
+next-env.d.ts
+public/sw.js
+*.tsbuildinfo
+.env*
+!.env.example

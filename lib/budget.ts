@@ -1,0 +1,394 @@
+export type Kind = 'income' | 'expense' | 'reserve' | 'savings' | 'rent'
+export type Category = { id: string; name: string; limit: number }
+export type Template = { id: string; name: string; kind: Kind; day: number; amount: number; categoryId?: string }
+export type Operation = {
+  id: string
+  date: string
+  kind: Kind
+  amount: number
+  note: string
+  categoryId?: string
+  event?: { templateId: string; month: string }
+}
+export type Budget = {
+  startDate?: string
+  openingBalance: number
+  periodLimits: [number, number]
+  categories: Category[]
+  monthlyLimits: Record<string, Record<string, number>>
+  templates: Template[]
+  operations: Operation[]
+  forecast?: {
+    salary: number
+    bonus: number
+    tax: number
+    savings: number
+    workdays: Record<string, boolean>
+  }
+}
+export type Snapshot = { budget: Budget; revision: number; updatedAt: string; receiptOperationIds?: string[] }
+
+export const kindLabels: Record<Kind, string> = {
+  income: 'Поступление',
+  expense: 'Расход',
+  reserve: 'В резерв на аренду',
+  savings: 'В накопления',
+  rent: 'Оплата аренды',
+}
+
+export const initialBudget: Budget = {
+  openingBalance: 0,
+  periodLimits: [0, 0],
+  categories: [
+    ['food', 'Продукты'], ['lunch', 'Обеды'], ['transport', 'Транспорт'], ['subscriptions', 'Подписки'],
+    ['leisure', 'Развлечения'], ['shopping', 'Покупки'], ['utilities', 'ЖКУ'], ['housing', 'Аренда'],
+    ['other', 'Прочее'],
+  ].map(([id, name]) => ({ id, name, limit: 0 })),
+  monthlyLimits: {},
+  templates: [
+    { id: 'salary', name: 'Зарплата и премия', kind: 'income', day: 5, amount: 0 },
+    { id: 'reserve-first', name: 'Отложить на аренду', kind: 'reserve', day: 5, amount: 0 },
+    { id: 'savings-first', name: 'Пополнить накопления', kind: 'savings', day: 5, amount: 0 },
+    { id: 'utilities', name: 'Оплатить ЖКУ', kind: 'expense', day: 15, amount: 0, categoryId: 'utilities' },
+    { id: 'advance', name: 'Аванс', kind: 'income', day: 20, amount: 0 },
+    { id: 'reserve-second', name: 'Отложить на аренду', kind: 'reserve', day: 20, amount: 0 },
+    { id: 'savings-second', name: 'Пополнить накопления', kind: 'savings', day: 20, amount: 0 },
+    { id: 'rent', name: 'Оплатить аренду', kind: 'rent', day: 29, amount: 0, categoryId: 'housing' },
+  ],
+  operations: [],
+}
+
+const rubles = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB', minimumFractionDigits: 0, maximumFractionDigits: 2 })
+const dayFormat = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', timeZone: 'UTC' })
+const monthFormat = new Intl.DateTimeFormat('ru-RU', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+
+export const money = (kopecks: number) => rubles.format(kopecks / 100)
+export const moneyInput = (kopecks: number) => String(kopecks / 100).replace('.', ',')
+export const formatDay = (date: string) => dayFormat.format(new Date(date))
+export const formatMonth = (month: string) => monthFormat.format(new Date(`${month}-01`))
+export const isExpense = (kind: Kind) => kind === 'expense' || kind === 'rent'
+
+export function parseMoney(value: string) {
+  const parts = value.trim().match(/^(\d{1,9})(?:[,.](\d{1,2}))?$/)
+  if (!parts) throw new Error('Введи сумму в рублях, до двух знаков после запятой.')
+  return Number(parts[1]) * 100 + Number((parts[2] ?? '').padEnd(2, '0'))
+}
+
+const twoDigits = (value: number) => String(value).padStart(2, '0')
+
+export function localDate(now = new Date()) {
+  return `${now.getFullYear()}-${twoDigits(now.getMonth() + 1)}-${twoDigits(now.getDate())}`
+}
+
+export function shiftMonth(month: string, offset: number) {
+  const date = new Date(`${month}-01T00:00:00Z`)
+  date.setUTCMonth(date.getUTCMonth() + offset)
+  return date.toISOString().slice(0, 7)
+}
+
+export function scheduledDate(month: string, day: number) {
+  const nextMonth = new Date(`${shiftMonth(month, 1)}-01T00:00:00Z`)
+  nextMonth.setUTCDate(0)
+  return `${month}-${twoDigits(Math.min(day, nextMonth.getUTCDate()))}`
+}
+
+// Рабочие дни из B4 и D4 месячных листов Excel.
+export const workbookWorkdays: ReadonlyMap<string, { total: number; first: number }> = new Map([
+  ['2026-12', { total: 22, first: 11 }],
+  ['2027-01', { total: 15, first: 5 }],
+  ['2027-02', { total: 19, first: 11 }],
+  ['2027-03', { total: 22, first: 10 }],
+  ['2027-04', { total: 22, first: 11 }],
+  ['2027-05', { total: 19, first: 8 }],
+])
+
+function isWorkday(calendar: NonNullable<Budget['forecast']>['workdays'], date: string) {
+  const weekday = new Date(date).getUTCDay()
+  return calendar[date] ?? (weekday !== 0 && weekday !== 6)
+}
+
+export function workingDays(month: string, calendar: NonNullable<Budget['forecast']>['workdays']) {
+  const last = Number(scheduledDate(month, 31).slice(-2))
+  let total = 0
+  let first = 0
+  for (let day = 1; day <= last; day++) {
+    if (!isWorkday(calendar, `${month}-${twoDigits(day)}`)) continue
+    total++
+    if (day <= 15) first++
+  }
+  return { first, total }
+}
+
+function payoutDate(budget: Budget, month: string, day: number) {
+  const scheduled = scheduledDate(month, day)
+  if (!budget.forecast) return scheduled
+  const date = new Date(scheduled)
+  let result = scheduled
+  while (!isWorkday(budget.forecast.workdays, result)) {
+    date.setUTCDate(date.getUTCDate() - 1)
+    result = date.toISOString().slice(0, 10)
+  }
+  return result
+}
+
+function salarySplit(forecast: NonNullable<Budget['forecast']>, month: string) {
+  const { first, total } = workbookWorkdays.get(month) ?? workingDays(month, forecast.workdays)
+  const netRate = BigInt(10_000 - forecast.tax)
+  const monthlyNet = Math.round((forecast.salary + forecast.bonus) * Number(netRate) / 10_000)
+  const denominator = BigInt(total) * 10_000n
+  const numerator = BigInt(forecast.salary) * BigInt(first) * netRate
+  const advance = total ? Number((numerator + denominator / 2n) / denominator) : 0
+  return { advance, salary: monthlyNet - advance }
+}
+
+export function fixedExpenseTemplate(budget: Budget, categoryId: string) {
+  return budget.templates.find((template) => isExpense(template.kind) && template.categoryId === categoryId)
+}
+
+function plannedCategoryLimit(budget: Budget, category: Category, month: string) {
+  const fixed = budget.forecast && fixedExpenseTemplate(budget, category.id)
+  return budget.monthlyLimits[month]?.[category.id] ?? (fixed ? fixed.amount : category.limit)
+}
+
+function fixedExpenseCategories(budget: Budget) {
+  return new Set(budget.templates.filter(({ kind }) => isExpense(kind)).map(({ categoryId }) => categoryId))
+}
+
+function expensePlan(budget: Budget, month: string) {
+  const fixedCategories = fixedExpenseCategories(budget)
+  const everyday = budget.categories.reduce((sum, category) => fixedCategories.has(category.id)
+    ? sum : sum + plannedCategoryLimit(budget, category, month), 0)
+  const rent = budget.templates.find(({ id }) => id === 'rent')!
+  const utilities = budget.templates.find(({ id }) => id === 'utilities')!
+  const billPlan = ({ amount, categoryId }: Template) => budget.monthlyLimits[month]?.[categoryId!] ??
+    (budget.forecast || amount > 0 ? amount : budget.categories.find(({ id }) => id === categoryId)?.limit ?? 0)
+  return {
+    everyday,
+    rent: billPlan(rent),
+    utilities: billPlan(utilities),
+  }
+}
+
+const firstHalf = (amount: number) => Math.floor(amount / 2)
+
+export function payoutLimitsForMonth(budget: Budget, month: string): [number, number] {
+  if (!budget.forecast) return budget.periodLimits
+  const { everyday } = expensePlan(budget, month)
+  const first = firstHalf(everyday)
+  return [first, everyday - first]
+}
+
+export function payoutPeriod(budget: Budget, date: string) {
+  const month = date.slice(0, 7)
+  const salary = budget.templates.find((template) => template.id === 'salary')!
+  const advance = budget.templates.find((template) => template.id === 'advance')!
+  if (budget.forecast) {
+    const boundaries = [-1, 0, 1, 2].flatMap((offset) => {
+      const payoutMonth = shiftMonth(month, offset)
+      return [salary, advance].map(({ day, id }) => ({
+        date: payoutDate(budget, payoutMonth, day), month: payoutMonth, first: id === 'salary',
+      }))
+    }).sort((first, second) => first.date.localeCompare(second.date))
+    const endIndex = boundaries.findIndex((boundary) => boundary.date > date)
+    const start = boundaries[endIndex - 1]
+    const limits = payoutLimitsForMonth(budget, start.month)
+    return { start: start.date, end: boundaries[endIndex].date, limit: limits[start.first ? 0 : 1] }
+  }
+  const first = scheduledDate(month, salary.day)
+  const second = scheduledDate(month, advance.day)
+  if (date < first) return { start: scheduledDate(shiftMonth(month, -1), advance.day), end: first, limit: budget.periodLimits[1] }
+  if (date < second) return { start: first, end: second, limit: budget.periodLimits[0] }
+  return { start: second, end: scheduledDate(shiftMonth(month, 1), salary.day), limit: budget.periodLimits[1] }
+}
+
+export function ledger(budget: Budget, through: string) {
+  let spendable = budget.openingBalance
+  let reserved = 0
+  let savings = 0
+  const operations = [...budget.operations].sort((first, second) =>
+    first.date.localeCompare(second.date) || Number(second.kind === 'reserve') - Number(first.kind === 'reserve'))
+
+  for (const operation of operations) {
+    if (operation.date > through) break
+    const { kind, amount } = operation
+    if (kind === 'income') {
+      spendable += amount
+      continue
+    }
+    if (kind === 'reserve') reserved += amount
+    if (kind === 'savings') savings += amount
+    const covered = kind === 'rent' ? Math.min(reserved, amount) : 0
+    reserved -= covered
+    spendable -= amount - covered
+  }
+  return { spendable, reserved, savings }
+}
+
+export function eventsForMonth(budget: Budget, month: string) {
+  const confirmed = new Map(budget.operations.filter((operation) => operation.event?.month === month)
+    .map((operation) => [operation.event!.templateId, operation]))
+  return plannedEventsForMonth(budget, month).map((event) => ({ ...event, operation: confirmed.get(event.template.id) }))
+}
+
+function plannedEventsForMonth(budget: Budget, month: string) {
+  let amounts: Record<string, number> = {}
+  const { forecast } = budget
+  const salary = budget.templates.find(({ id }) => id === 'salary')!
+  const advance = budget.templates.find(({ id }) => id === 'advance')!
+  if (forecast) {
+    const { rent, utilities } = expensePlan(budget, month)
+    const { savings } = forecast
+    amounts = {
+      salary: salarySplit(forecast, shiftMonth(month, -1)).salary,
+      advance: salarySplit(forecast, month).advance,
+      'reserve-first': firstHalf(rent),
+      'reserve-second': rent - firstHalf(rent),
+      'savings-first': firstHalf(savings),
+      'savings-second': savings - firstHalf(savings),
+      utilities,
+      rent,
+    }
+  }
+  return budget.templates.map((template) => {
+    const linkedPayout = template.id.endsWith('-first') ? salary : template.id.endsWith('-second') ? advance : undefined
+    return {
+      template: forecast ? { ...template, amount: amounts[template.id] } : template,
+      date: linkedPayout && forecast ? payoutDate(budget, month, linkedPayout.day)
+        : template.kind === 'income' ? payoutDate(budget, month, template.day) : scheduledDate(month, template.day),
+      month,
+    }
+  }).sort(compareEvents)
+}
+
+function compareEvents(first: { date: string; template: Template }, second: { date: string; template: Template }) {
+  return first.date.localeCompare(second.date) || Number(first.template.kind === 'rent') - Number(second.template.kind === 'rent')
+}
+
+function planForMonth(budget: Budget, month: string) {
+  const { everyday, rent, utilities } = expensePlan(budget, month)
+  const expenses = everyday + rent + utilities
+  const movements = { income: 0, savings: 0, reserve: 0 }
+  // Выплата следующего расчётного месяца может быть перенесена на этот месяц.
+  for (const { template, date } of [month, shiftMonth(month, 1)].flatMap((period) => plannedEventsForMonth(budget, period))) {
+    const { kind, amount } = template
+    if (date.startsWith(month) && (kind === 'income' || kind === 'savings' || kind === 'reserve')) movements[kind] += amount
+  }
+  const savings = budget.forecast?.savings ?? movements.savings
+  return { income: movements.income, expenses, everyday, savings, reserve: movements.reserve, spare: movements.income - expenses - savings }
+}
+
+export function monthlyPlan(budget: Budget, month: string) {
+  return budget.forecast ? planForMonth(budget, month) : null
+}
+
+export function payoutPlanThrough(budget: Budget, fromMonth: string, through: string) {
+  const monthStart = `${fromMonth}-01`
+  const start = budget.startDate && budget.startDate > monthStart ? budget.startDate : monthStart
+  const plan = { income: 0, savings: 0 }
+  if (start > through) return plan
+
+  const lastMonth = shiftMonth(through.slice(0, 7), 1)
+  for (let month = start.slice(0, 7); month <= lastMonth; month = shiftMonth(month, 1)) {
+    const events = plannedEventsForMonth(budget, month)
+    for (const { template, date } of events) {
+      if (template.kind !== 'income' || date < start || date > through) continue
+      const savingsId = template.id === 'salary' ? 'savings-first' : 'savings-second'
+      plan.income += template.amount
+      plan.savings += events.find((event) => event.template.id === savingsId)!.template.amount
+    }
+  }
+  return plan
+}
+
+export function monthlyComparison(budget: Budget, month: string, today: string) {
+  const operations = budget.operations.filter(({ date }) => date.startsWith(month) && date <= today &&
+    (!budget.startDate || date >= budget.startDate))
+  return compareMonth(budget, month, operations)
+}
+
+function compareMonth(budget: Budget, month: string, operations: Operation[]) {
+  const plan = planForMonth(budget, month)
+  const fixedCategories = fixedExpenseCategories(budget)
+  const totals = emptyMonthlyTotals()
+  for (const { kind, amount, categoryId } of operations) {
+    if (isExpense(kind)) {
+      totals.expenses += amount
+      if (kind === 'expense' && !fixedCategories.has(categoryId)) totals.everyday += amount
+    } else if (kind === 'income' || kind === 'savings' || kind === 'reserve') {
+      totals[kind] += amount
+    }
+  }
+  totals.spare = totals.income - totals.expenses - totals.savings
+  const actual = operations.length ? totals : null
+  return { plan, actual }
+}
+
+function emptyMonthlyTotals(): ReturnType<typeof planForMonth> {
+  return { income: 0, expenses: 0, everyday: 0, savings: 0, reserve: 0, spare: 0 }
+}
+
+export function budgetHistory(budget: Budget, today: string, planDate = today) {
+  const currentMonth = planDate.slice(0, 7)
+  const overrideMonths = Object.keys(budget.monthlyLimits).filter((month) => Object.keys(budget.monthlyLimits[month]).length > 0)
+  const months = new Set([currentMonth, ...workbookWorkdays.keys(), ...overrideMonths])
+  const operationsByMonth = new Map<string, Operation[]>()
+  for (const operation of budget.operations) {
+    if (budget.startDate && operation.date < budget.startDate) continue
+    const month = operation.date.slice(0, 7)
+    months.add(month)
+    if (operation.date > today) continue
+    const entries = operationsByMonth.get(month)
+    if (entries) entries.push(operation)
+    else operationsByMonth.set(month, [operation])
+  }
+  const reports = [...months].sort().reverse().map((month) => ({
+    month, ...compareMonth(budget, month, operationsByMonth.get(month) ?? []),
+  }))
+  const plan = emptyMonthlyTotals()
+  const actual = operationsByMonth.size ? emptyMonthlyTotals() : null
+  const fields = Object.keys(plan) as Array<keyof typeof plan>
+  for (const report of reports) {
+    for (const key of fields) {
+      plan[key] += report.plan[key]
+      if (actual && report.actual) actual[key] += report.actual[key]
+    }
+  }
+  const startMonth = budget.startDate?.slice(0, 7) ?? reports.at(-1)!.month
+  const payoutPlan = payoutPlanThrough(budget, startMonth, planDate)
+  return { reports, totals: { plan, actual }, payoutPlan }
+}
+
+export function categoryTotals(budget: Budget, category: Category, month: string) {
+  const limit = plannedCategoryLimit(budget, category, month)
+  const spent = budget.operations.filter((operation) =>
+    operation.date.startsWith(month) && operation.categoryId === category.id && isExpense(operation.kind))
+    .reduce((total, operation) => total + operation.amount, 0)
+  return { limit, spent, remaining: limit - spent }
+}
+
+export function dashboard(budget: Budget, today: string) {
+  const month = today.slice(0, 7)
+  const period = payoutPeriod(budget, today)
+  const balances = ledger(budget, today)
+  const events = [shiftMonth(month, -1), month, shiftMonth(month, 1)]
+    .flatMap((eventMonth) => eventsForMonth(budget, eventMonth))
+    .sort(compareEvents)
+  const bills = events.filter(({ template, operation }) => !operation && isExpense(template.kind) && (!budget.forecast || template.amount > 0))
+  const upcoming = bills.find(({ date }) => date >= today)
+  let afterBills = balances.spendable
+  let projectedReserve = balances.reserved
+  for (const { template, operation, date } of events) {
+    if (operation || template.kind === 'income' || date < period.start || date >= period.end) continue
+    if (template.kind === 'reserve') projectedReserve += template.amount
+    const covered = template.kind === 'rent' ? Math.min(projectedReserve, template.amount) : 0
+    projectedReserve -= covered
+    afterBills -= template.amount - covered
+  }
+  const fixedCategories = fixedExpenseCategories(budget)
+  const periodSpent = budget.operations.filter(({ kind, date, categoryId }) =>
+    kind === 'expense' && !fixedCategories.has(categoryId) && date >= period.start && date <= today)
+    .reduce((total, { amount }) => total + amount, 0)
+  const limitRemaining = budget.forecast || period.limit > 0 ? period.limit - periodSpent : null
+  const available = limitRemaining === null ? afterBills : Math.min(afterBills, limitRemaining)
+  return { ...balances, period, periodSpent, available, upcoming, limitRemaining, plannedCommitments: balances.spendable - afterBills }
+}

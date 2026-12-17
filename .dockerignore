@@ -1,0 +1,9 @@
+.git
+.env*
+.next
+.local
+.npm-cache
+node_modules
+next-env.d.ts
+public/sw.js
+*.tsbuildinfo
