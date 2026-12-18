@@ -12,7 +12,7 @@ import { controlClass, Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { formatDay, isExpense, kindLabels, money, parseMoney, type Budget, type Kind, type Operation } from '@/lib/budget'
+import { formatDay, isExpense, kindLabels, money, moneyInput, parseMoney, type Budget, type Kind, type Operation } from '@/lib/budget'
 import { cn } from '@/lib/utils'
 import { MoneyInput } from './controls'
 import { MonthPicker } from './navigation'
@@ -213,6 +213,8 @@ export function OperationForm({ budget, operation, exists, editable, busy, today
   const [date, setDate] = useState(operation.date)
   const [categoryId, setCategoryId] = useState(() => defaultCategoryFor(operation.kind))
   const [confirmedAmount, setConfirmedAmount] = useState(operation.amount)
+  const [amountText, setAmountText] = useState(() =>
+    !exists && operation.amount === 0 ? '' : moneyInput(operation.amount))
   const [step, setStep] = useState<1 | 2>(1)
   const [returned, setReturned] = useState(false)
   const [error, setError] = useState('')
@@ -298,7 +300,13 @@ export function OperationForm({ budget, operation, exists, editable, busy, today
           </Field>
           <Field>
             <FieldLabel htmlFor={`${formId}-amount`}>Сумма, ₽</FieldLabel>
-            <MoneyInput id={`${formId}-amount`} name="amount" amount={operation.amount} disabled={!editable}
+            <MoneyInput id={`${formId}-amount`} name="amount" value={amountText} maxLength={undefined}
+              onChange={({ currentTarget: { value } }) => {
+                if (value.length > 12 || !/^\d*(?:[.,]\d{0,2})?$/.test(value)) return
+                setAmountText(value)
+                setError('')
+              }}
+              placeholder="0" disabled={!editable}
               aria-invalid={!!amountError || undefined} aria-describedby={amountError ? `${formId}-amount-error` : undefined}
               className="h-16 text-center text-2xl font-bold aria-invalid:border-destructive md:text-2xl" />
             {amountError && <FieldError id={`${formId}-amount-error`}>{amountError}</FieldError>}

@@ -10,7 +10,8 @@ export function Field({ label, children }: { label: string; children: ReactNode 
 }
 
 export function MoneyInput({ amount = 0, className, ...props }: Omit<ComponentProps<typeof Input>, 'defaultValue'> & { amount?: number }) {
-  return <Input className={cn("font-semibold tabular-nums", className)} inputMode="decimal" defaultValue={moneyInput(amount)} maxLength={12} required {...props} />
+  return <Input className={cn("font-semibold tabular-nums", className)} inputMode="decimal"
+    defaultValue={props.value === undefined ? moneyInput(amount) : undefined} maxLength={12} required {...props} />
 }
 
 export function Notice({ children, error = false, success = false }: { children: ReactNode; error?: boolean; success?: boolean }) {
