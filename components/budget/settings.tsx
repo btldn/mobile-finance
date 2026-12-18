@@ -14,11 +14,13 @@ import {
   type Budget, type Template,
 } from '@/lib/budget'
 import { backupSchema } from '@/lib/validation'
-import { api } from '@/lib/client'
+import { api, readLocal, writeLocal } from '@/lib/client'
+import { matchKey, preview, readPdf, readTransactions, type Draft } from '@/lib/statement'
 import { Field, MoneyInput, Notice } from './controls'
 import type { ScreenDirection } from './navigation'
 
 const iconColors = {
+  statement: 'bg-reserve-surface',
   income: 'bg-amount-surface', payments: 'bg-savings-surface', limits: 'bg-expense-surface',
   calendar: 'bg-reserve-surface', manual: 'bg-muted', backup: 'bg-muted', account: 'bg-muted',
 }
@@ -30,6 +32,7 @@ const templateGroups = [
 ]
 
 export const settingsSections = {
+  statement: { label: 'Импорт выписки', icon: Upload },
   income: { label: 'Доход и остаток', icon: Wallet },
   payments: { label: 'Платежи и накопления', icon: PiggyBank },
   limits: { label: 'Лимиты категорий', icon: PieChart },
@@ -43,7 +46,7 @@ export type SettingsSection = keyof typeof settingsSections
 
 const groups = [
   { title: 'Бюджет', items: ['income', 'payments', 'limits', 'calendar', 'manual'] },
-  { title: 'Данные и доступ', items: ['backup', 'account'] },
+  { title: 'Данные и доступ', items: ['statement', 'backup', 'account'] },
 ] as const
 
 const calendarFields = [
@@ -66,7 +69,8 @@ function readWorkdays(data: FormData) {
   return workdays
 }
 
-export function Settings({ section, direction, heading, onOpen, budget, revision, editable, busy, today, onSave, onRestore, onLogout }: {
+export function Settings({ receiptOperationIds, section, direction, heading, onOpen, budget, revision, editable, busy, today, onSave, onRestore, onLogout }: {
+  receiptOperationIds?: string[]
   section: SettingsSection | null
   direction?: ScreenDirection
   heading: RefObject<HTMLHeadingElement | null>
@@ -259,7 +263,8 @@ export function Settings({ section, direction, heading, onOpen, budget, revision
     {section === 'calendar' && <Card className="px-4 py-1">
       <Disclosure title="Рабочие дни для прогноза"><WorkdaysTable /></Disclosure>
     </Card>}
-    {requiresForecast ? <Card><CardContent className="grid gap-4">
+    {section === 'statement' ? <StatementImport receiptOperationIds={receiptOperationIds} budget={budget} revision={revision} disabled={!editable || busy} onSave={onSave} />
+    : requiresForecast ? <Card><CardContent className="grid gap-4">
           <p className="text-sm text-muted-foreground">Включи автоматический расчёт в разделе «Доход и остаток», чтобы редактировать эти параметры.</p>
           <div><Button variant="outline" onClick={() => onOpen('income')}>Открыть «Доход и остаток»</Button></div>
     </CardContent></Card> : section === 'backup' ? <Card><CardContent className="grid gap-4">
@@ -384,6 +389,175 @@ function ScheduleDay({ template, label, disabled }: { template: Template; label:
       min={template.id === 'advance' ? 16 : 1} max={template.id === 'salary' ? 15 : 31}
       defaultValue={template.day} disabled={disabled} />
   </Field>
+}
+
+const matchesKey = 'mobile-finance:statement-matches:v1'
+function rememberedMatches() {
+  return new Set((readLocal(matchesKey) ?? '').split(',').filter(key => /^[a-f0-9]{32}$/.test(key)))
+}
+
+function StatementImport({ receiptOperationIds, budget, revision, disabled, onSave }: {
+  receiptOperationIds?: string[]
+  budget: Budget; revision: number; disabled: boolean; onSave: (budget: Budget) => Promise<void>
+}) {
+  const file = useRef<HTMLInputElement>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [success, setSuccess] = useState('')
+  const [batch, setBatch] = useState<{ rows: Draft[]; revision: number; verified?: boolean }>()
+  const selected = batch?.rows.filter(row => row.selected).map(row => row.operation) ?? []
+  const stale = batch && batch.revision !== revision
+
+  async function openFile(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.target.files?.[0]
+    event.target.value = ''
+    if (!input) return
+    setLoading(true)
+    setError('')
+    setSuccess('')
+    try {
+      if (input.size > 10 * 1024 * 1024) throw new Error('Выбери файл до 10 МБ.')
+      const statement = input.name.toLowerCase().endsWith('.pdf')
+        ? await readPdf(await input.arrayBuffer()) : readTransactions(await input.text())
+      setBatch({ rows: preview(statement.entries, budget, rememberedMatches()), verified: statement.verified, revision })
+    } catch (failure) {
+      setError(failure instanceof Error && /^[А-Я]/.test(failure.message)
+        ? failure.message : 'Не удалось прочитать файл. Проверь формат JSON или выбери PDF без пароля.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function save() {
+    if (!batch || disabled || warning) return
+    setError('')
+    try {
+      if (selected.length) await onSave({ ...budget, operations: [...budget.operations, ...selected] })
+      const remembered = rememberedMatches()
+      for (const row of matched) {
+        const original = row.candidates.find(op => op.id === row.matchedId)!
+        remembered.add(matchKey(row.operation.id, original))
+      }
+      let message = 'Добавлено операций — ' + selected.length
+      if (matched.length) {
+        const value = [...remembered].slice(-10000).join(',')
+        writeLocal(matchesKey, value)
+        message += '. Подтверждено совпадений — ' + matched.length
+        if (readLocal(matchesKey) !== value) message += '. Браузер не смог запомнить выбор.'
+      }
+      setSuccess(message)
+      setBatch(undefined)
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Не удалось сохранить операции.')
+    }
+  }
+
+  function update(index: number, patch: Partial<Draft>) {
+    setBatch(current => current && ({ ...current, rows: current.rows.map((r, i) => i === index ? { ...r, ...patch } : r) }))
+  }
+
+  if (!batch) return <Card><CardContent className="grid gap-4 text-sm">
+    {success && <Notice success>{success}</Notice>}
+    <p>Выбери выписку Сбера в PDF или список операций в JSON до 10 МБ. Файл останется на устройстве.
+      Перед сохранением можно проверить каждую операцию.</p>
+    <Disclosure title="Как подготовить JSON">
+      <p>Укажи сумму в рублях для type или в копейках для kind. Для поступлений используй income.</p>
+      <pre className="mt-2 whitespace-pre-wrap wrap-anywhere text-xs">{JSON.stringify([
+        { date: '2026-01-15', type: 'expense', amount: 125.5, category: 'Продукты', comment: 'Магазин' },
+        { date: '2026-01-16', kind: 'income', amount: 10000, note: 'Возврат' },
+      ], null, 2)}</pre>
+    </Disclosure>
+    <input ref={file} type="file" hidden accept=".pdf,.json,application/pdf,application/json" onChange={openFile} />
+    <Button disabled={disabled || loading} onClick={() => file.current?.click()}><Upload />
+      {loading ? 'Читаю файл…' : 'Выбрать файл'}</Button>
+    {error && <Notice error>{error}</Notice>}
+  </CardContent></Card>
+
+  const comparisons = batch.rows.map((row, index) => ({ row, index })).filter(({ row }) => row.candidates.length)
+  const matched = batch.rows.filter(row => row.matchedId)
+  const used = new Set(matched.map(row => row.matchedId))
+  const remaining = comparisons.filter(({ row }) => !row.reviewed).length
+  const warning = stale ? 'Бюджет изменился. Отмени импорт и выбери файл заново.' :
+    batch.verified === false ? 'Итоги не совпали с выпиской. Импорт остановлен, чтобы избежать ошибок.' :
+    remaining ? 'Осталось проверить совпадений — ' + remaining :
+    selected.some(o => o.kind === 'expense' && !o.categoryId) ? 'Выбери категории всех отмеченных расходов.' :
+    selected.length + budget.operations.length > 10000 ? 'В бюджете может быть до 10 000 операций.' : ''
+  return <div className="grid gap-4 text-sm">
+    {batch.verified && <Notice success>Поступления и списания совпали с итогами выписки.</Notice>}
+    {comparisons.length > 0 && <section className="grid gap-3" aria-labelledby="matches-heading">
+      <h2 id="matches-heading" className="text-xl font-bold">Возможные дубли ({comparisons.length})</h2>
+      <p>Даты и суммы близки. Если это одна операция, сохраним запись из приложения и запомним выбор в этом браузере.</p>
+      {comparisons.map(({ row, index }) => <Card key={index}><CardContent>
+        <fieldset disabled={disabled} className="grid min-w-0 gap-2 wrap-anywhere">
+          <legend className="mb-1 font-semibold">В выписке · {row.operation.date} {row.time}</legend>
+          <p>{row.operation.note || row.source || kindLabels[row.operation.kind]} · <strong className="tabular-nums">
+            {row.operation.kind === 'income' ? '+' : '−'}{money(row.operation.amount)}</strong></p>
+          <p className="mt-1 font-semibold">Уже в приложении</p>
+          {row.candidates.map(op => {
+            const taken = used.has(op.id) && row.matchedId !== op.id
+            const title = budget.templates.find(t => t.id === op.event?.templateId)?.name
+            return <label key={op.id} className="grid gap-1 rounded-lg bg-muted p-3">
+              <span>{title || op.note || kindLabels[op.kind]} · {op.date} · {money(op.amount)}</span>
+              {receiptOperationIds?.includes(op.id) && <span className="font-medium">Есть чек</span>}
+              {title && op.note && op.note !== title && <span className="text-muted-foreground">{op.note}</span>}
+              <span className="flex min-h-11 items-center gap-2 font-medium">
+                <input type="radio" name={'match-' + index} className="size-5 shrink-0 accent-primary"
+                  checked={row.matchedId === op.id} disabled={taken}
+                  onChange={() => update(index, { matchedId: op.id, reviewed: true, selected: false })} />
+                {taken ? 'Уже сопоставлено с другой строкой' : 'Это одна операция'}
+              </span>
+            </label>
+          })}
+          <label className="flex min-h-11 items-center gap-2 font-medium">
+            <input type="radio" name={'match-' + index} className="size-5 shrink-0 accent-primary"
+              checked={row.selected} onChange={() => update(index, { matchedId: undefined, reviewed: true, selected: true })} />
+            Это другая операция — добавить
+          </label>
+          <label className="flex min-h-11 items-center gap-2">
+            <input type="radio" name={'match-' + index} className="size-5 shrink-0 accent-primary"
+              checked={!!row.reviewed && !row.selected && !row.matchedId}
+              onChange={() => update(index, { matchedId: undefined, reviewed: true, selected: false })} />
+            Пропустить в этот раз
+          </label>
+          {row.selected && row.operation.kind === 'expense' && <select className={controlClass}
+            aria-label={'Категория расхода №' + (index + 1)} value={row.operation.categoryId ?? ''}
+            onChange={e => update(index, { operation: { ...row.operation, categoryId: e.target.value } })}>
+            <option value="" disabled>Выбери категорию</option>
+            {budget.categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>}
+        </fieldset>
+      </CardContent></Card>)}
+    </section>}
+    <p aria-live="polite">Выбрано {selected.length} из {batch.rows.length}. Совпадений подтверждено — {matched.length}.</p>
+    <Card className="divide-y divide-border px-4">
+      {batch.rows.map(({ operation: op, selected, time, source, reason, duplicate, candidates }, index) => !candidates.length &&
+        <div key={index} className="grid min-w-0 gap-2 py-3">
+          <label className="flex min-h-11 items-center gap-3">
+            <input type="checkbox" className="size-5 shrink-0 accent-primary" checked={selected}
+              disabled={disabled || duplicate} onChange={e => update(index, { selected: e.target.checked })} />
+            <span className="grid min-w-0 flex-1 gap-1 wrap-anywhere">
+              <span className="font-medium">{op.note || kindLabels[op.kind]}</span>
+              <span className="text-xs text-muted-foreground">{op.date} {time} {source && ' · ' + source}</span>
+              {reason && <span className="text-xs font-medium">{reason}</span>}
+            </span>
+            <span className={'max-w-[45%] text-right font-semibold tabular-nums ' + (op.kind === 'income' ? 'text-success' : 'text-destructive')}>
+              {op.kind === 'income' ? '+' : '−'}{money(op.amount)}
+            </span>
+          </label>
+          {selected && op.kind === 'expense' && <select className={controlClass} disabled={disabled}
+            aria-label={'Категория расхода №' + (index + 1)} value={op.categoryId ?? ''}
+            onChange={e => update(index, { operation: { ...op, categoryId: e.target.value } })}>
+            <option value="" disabled>Выбери категорию</option>
+            {budget.categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>}
+        </div>)}
+    </Card>
+    {(warning || error) && <Notice error>{warning || error}</Notice>}
+    <Button disabled={disabled || !!warning || (!selected.length && !matched.length)} onClick={save}>
+      {selected.length ? 'Добавить операции (' + selected.length + ')' : 'Сохранить совпадения'}
+    </Button>
+    <Button variant="outline" disabled={loading} onClick={() => { setBatch(undefined); setError('') }}>Отменить импорт</Button>
+  </div>
 }
 
 function WorkdaysTable() {

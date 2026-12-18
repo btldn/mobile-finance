@@ -335,7 +335,7 @@ export function BudgetApp() {
           <Button variant="outline" onClick={() => { void load() }}><RefreshCw /> Обновить</Button>
         </div>}
         {section === 'settings' ?
-          <Settings section={settingsPage ?? null} direction={direction} heading={heading}
+          <Settings receiptOperationIds={snapshot.receiptOperationIds} section={settingsPage ?? null} direction={direction} heading={heading}
             onOpen={(page) => navigate('settings', page)}
             budget={budget} revision={snapshot.revision} today={today} editable={editable} busy={busy}
             onSave={save} onRestore={async (data) => {

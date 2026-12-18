@@ -16,6 +16,7 @@ import {
 import { MonthPicker } from './navigation'
 import { CategoryIcon, Disclosure } from './presentation'
 import { ReceiptScanner } from './receipt-scanner'
+import { receiptMatches } from '@/lib/statement'
 
 export const foodCacheKey = 'mobile-finance:food:v1'
 type Preview = { receipt: Receipt; signature: string; expires: number }
@@ -86,7 +87,7 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
   const [scan, setScan] = useState(false)
   const [preview, setPreview] = useState<Preview>()
   const [picked, setPicked] = useState<string[]>([])
-  const [operationId, setOperationId] = useState('')
+  const [operationId, setOperationId] = useState<string>()
   const [detail, setDetail] = useState('')
   const [editing, setEditing] = useState(false)
   const [applyHistory, setApplyHistory] = useState(false)
@@ -191,14 +192,13 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
       if (!catalog) throw new Error('Сначала загрузи справочник типов.')
       setPreview(result)
       setPicked(result.receipt.items.map(({ name }) => classify(name, catalog)))
-      setOperationId('')
+      const matches = receiptMatches(budget.operations, linked, result.receipt)
+      setOperationId(matches.length === 1 ? matches[0].id : matches.length ? undefined : '')
     })
   }
 
-  const matchingOperations = preview ? budget.operations.filter((op) =>
-    op.kind === 'expense' && op.categoryId === 'food' && op.date === preview.receipt.date &&
-    op.amount === preview.receipt.total && !linked.has(op.id),
-  ) : []
+  const matchingOperations = preview ? receiptMatches(budget.operations, linked, preview.receipt) : []
+  const validChoice = operationId === '' || matchingOperations.some(op => op.id === operationId)
 
   function assignType(receipt: Receipt, index: number, type: string) {
     const key = productKey(receipt.items[index].name)
@@ -268,18 +268,23 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
           </div>)}
         </div>
         {matchingOperations.length > 0 && <label className="grid gap-1">Связать с расходом
-          <NativeSelect value={operationId} onChange={(event) => setOperationId(event.target.value)}>
-            <option value="">Создать новый расход</option>
-            {matchingOperations.map((op) => <option value={op.id} key={op.id}>{op.note || 'Расход'} · {money(op.amount)}</option>)}
+          <NativeSelect disabled={busy} value={validChoice ? operationId || 'new:' : ''} onChange={(event) =>
+            setOperationId(event.target.value === 'new:' ? '' : event.target.value)}>
+            <option value="" disabled>Выбери расход</option>
+            {matchingOperations.map((op, index) => <option value={op.id} key={op.id}>
+              {index + 1}. {op.note || 'Расход'} · {budget.categories.find(c => c.id === op.categoryId)?.name} · {money(op.amount)}
+            </option>)}
+            <option value="new:">Это другая покупка — создать расход</option>
           </NativeSelect>
         </label>}
-        <Button disabled={!canWrite} onClick={() => void run(async () => {
+        {!matchingOperations.length && !validChoice && <p role="alert">Расход изменился. Запроси чек ещё раз.</p>}
+        <Button disabled={!canWrite || !validChoice} onClick={() => void run(async () => {
           await onWrite({ action: 'save', ...preview, types: picked, operationId: operationId || undefined })
           setScan(false)
           setMonth(preview.receipt.date.slice(0, 7))
           setView('history')
           setDetail(preview.receipt.id)
-        })}>Сохранить чек</Button>
+        })}>{operationId === '' ? 'Сохранить чек и создать расход' : 'Привязать чек к расходу'}</Button>
         <Button variant="outline" disabled={busy} onClick={() => { setPreview(undefined); setError('') }}>Другой QR-код</Button>
       </div> : scan && <ReceiptScanner onRead={(value) => void lookup(value)} busy={busy} />}
       {scan && error && <p role="alert" className="mt-2 text-destructive">{error}</p>}

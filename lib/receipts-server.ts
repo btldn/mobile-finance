@@ -46,9 +46,9 @@ function checkLinks(budget: Budget, receipts: ReceiptLink[]) {
   const operations = new Map(budget.operations.map((entry) => [entry.id, entry]))
   for (const { operationId, receipt } of receipts) {
     const operation = operations.get(operationId)
-    if (operation?.kind !== 'expense' || operation.categoryId !== 'food' ||
+    if (operation?.kind !== 'expense' ||
         operation.date !== receipt.date || operation.amount !== receipt.total) {
-      throw new ReceiptError('Дата, сумма и категория связанного расхода задаются чеком во вкладке «Еда».', 409)
+      throw new ReceiptError('Для чека нужен расход с той же датой и суммой.', 409)
     }
   }
 }
@@ -137,7 +137,7 @@ export async function lookupReceipt(qrraw: string) {
 const typeList = z.array(z.string().max(64)).max(500)
 export const receiptAction = z.discriminatedUnion('action', [
   z.object({ action: z.literal('save'), receipt: receiptSchema, expires: z.number().int(), signature: z.string().regex(/^[a-f0-9]{64}$/),
-    types: typeList, operationId: z.string().max(64).optional(), revision: z.number().int() }),
+    types: typeList, operationId: z.string().min(1).max(64).optional(), revision: z.number().int() }),
   z.object({ action: z.literal('edit'), id: z.string().max(64), types: typeList, applyHistory: z.boolean(), revision: z.number().int() }),
   z.object({ action: z.literal('delete'), id: z.string().max(64), keepOperation: z.boolean(), revision: z.number().int() }),
   z.object({ action: z.literal('catalog'), catalog: classificationSchema, merges: z.record(z.string().max(64), z.string().max(64)), revision: z.number().int() }),
