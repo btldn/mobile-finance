@@ -106,7 +106,7 @@ export function groupItems({ receipt, types }: SavedReceipt) {
 export function parseReceiptQr(raw: string) {
   const p = new URLSearchParams(raw.trim())
   if (p.size !== 6) return null
-  const t = p.get('t')?.match(/^(\d{4})(\d{2})(\d{2})T((?:[01]\d|2[0-3]))([0-5]\d)$/)
+  const t = p.get('t')?.match(/^(\d{4})(\d{2})(\d{2})T((?:[01]\d|2[0-3]))([0-5]\d)(?:[0-5]\d)?$/)
   const fn = p.get('fn') ?? ''
   const i = p.get('i') ?? ''
   const fp = p.get('fp') ?? ''

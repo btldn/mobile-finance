@@ -24,6 +24,16 @@ test('reads the QR and rejects invalid dates or extra fields', () => {
   assert.equal(parseReceiptQr(raw + '&n=1'), null)
 })
 
+test('accepts optional QR seconds and keeps minute precision', () => {
+  const minutes = parseReceiptQr(raw)
+  for (const seconds of ['00', '44', '59']) {
+    assert.deepEqual(parseReceiptQr(raw.replace('T1810', 'T1810' + seconds)), minutes)
+  }
+  for (const seconds of ['4', '60', '444']) {
+    assert.equal(parseReceiptQr(raw.replace('T1810', 'T1810' + seconds)), null)
+  }
+})
+
 test('prioritizes product types and remembers normalized corrections', () => {
   const type = (name: string) => defaultTypes.find((type) => type.name === name)?.id
   for (const [name, expected] of [
