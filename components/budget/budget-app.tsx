@@ -343,7 +343,7 @@ export function BudgetApp() {
               writeLocal(foodCacheKey, null)
             }} onLogout={() => { void signOut() }} /> :
           <div key={section} data-screen-direction={direction}>
-            {section === 'home' && <Dashboard budget={budget} today={planDate} month={month} setMonth={setMonth}
+            {section === 'home' && <Dashboard budget={budget} today={planDate} month={month} setMonth={setMonth} onSave={save}
               onAll={() => goTo('operations')} editable={editable} onAdd={add} onEvent={(event) => edit(eventAsOperation(event, today))} />}
             {section === 'operations' && <Operations today={today} onAdd={add} budget={budget} month={month} setMonth={setMonth}
               editable={editable} onEdit={edit} receiptOperationIds={snapshot.receiptOperationIds} />}

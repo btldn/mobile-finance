@@ -83,7 +83,7 @@ button:not(:disabled) { cursor: pointer; }
 @media (min-width: 64rem) {
   .app-shell { grid-template-columns: 15rem minmax(0, 1fr); }
   .dashboard-balance {
-    background: linear-gradient(115deg, var(--amount-surface), var(--accent) 55%, var(--reserve-surface));
+    background-image: linear-gradient(115deg, transparent, rgb(255 255 255 / 30%));
   }
 }
 .app-main {
@@ -186,6 +186,9 @@ button:not(:disabled) { cursor: pointer; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .dashboard-balance, .dashboard-balance > [data-slot="card"] {
+    transition: background-color 240ms ease-out;
+  }
   .nav-indicator:not([data-dragging]) {
     transition: transform 350ms cubic-bezier(.22, 1.24, .36, 1);
   }

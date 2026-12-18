@@ -8,7 +8,7 @@ export type Operation = {
   amount: number
   note: string
   categoryId?: string
-  event?: { templateId: string; month: string }
+  event?: { templateId: string; month: string; skipSavings?: boolean }
 }
 export type Budget = {
   startDate?: string
@@ -227,7 +227,19 @@ export function ledger(budget: Budget, through: string) {
 export function eventsForMonth(budget: Budget, month: string) {
   const confirmed = new Map(budget.operations.filter((operation) => operation.event?.month === month)
     .map((operation) => [operation.event!.templateId, operation]))
-  return plannedEventsForMonth(budget, month).map((event) => ({ ...event, operation: confirmed.get(event.template.id) }))
+  return plannedEventsForMonth(budget, month).map((event) => {
+    const id = event.template.id
+    const payout = id === 'savings-first' ? 'salary' : id === 'savings-second' ? 'advance' : undefined
+    const skipped = !!payout && !!confirmed.get(payout)?.event?.skipSavings
+    return { ...event, operation: confirmed.get(id), skipped }
+  })
+}
+
+export function setSavingsSkipped(budget: Budget, incomeId: string, skip: boolean): Budget {
+  return { ...budget, operations: budget.operations.map(operation =>
+    operation.id === incomeId && operation.kind === 'income' && operation.event
+      ? { ...operation, event: { ...operation.event, skipSavings: skip || undefined } }
+      : operation) }
 }
 
 function plannedEventsForMonth(budget: Budget, month: string) {
@@ -366,6 +378,11 @@ export function categoryTotals(budget: Budget, category: Category, month: string
   return { limit, spent, remaining: limit - spent }
 }
 
+export const payoutGroups = [
+  { id: 'salary', title: 'Зарплата', actions: ['reserve-first', 'savings-first', 'utilities'], limitLabel: 'Лимит до аванса' },
+  { id: 'advance', title: 'Аванс', actions: ['reserve-second', 'savings-second'], limitLabel: 'Лимит до зарплаты' },
+] as const
+
 export function dashboard(budget: Budget, today: string) {
   const month = today.slice(0, 7)
   const period = payoutPeriod(budget, today)
@@ -375,10 +392,22 @@ export function dashboard(budget: Budget, today: string) {
     .sort(compareEvents)
   const bills = events.filter(({ template, operation }) => !operation && isExpense(template.kind) && (!budget.forecast || template.amount > 0))
   const upcoming = bills.find(({ date }) => date >= today)
+  const payouts = events.filter(({ template }) => template.kind === 'income')
+  const income = payouts.findLast(({ date }) => date === period.start)!
+  const group = payoutGroups.find(({ id }) => id === income.template.id)!
+  const nextPayoutName = payouts.find(({ date }) => date === period.end)?.template.id === 'advance' ? 'аванса' : 'зарплаты'
+  // Переводы относятся к выплате, даже если учёт начался позже её плановой даты.
+  const allocations = group.actions.map((id) =>
+    events.find((event) => event.month === income.month && event.template.id === id)!)
+  const rents = events.filter(({ template, date }) =>
+    template.kind === 'rent' && date >= period.start && date < period.end)
+  const actions = [...allocations, ...rents].filter(({ operation, template }) => operation || template.amount > 0)
+  const pending = actions.filter(({ operation, skipped }) => !operation && !skipped)
+  const optional = allocations.filter(({ operation, template, skipped }) => !operation && !template.amount && !skipped)
+  const distributed = !!income.operation && (actions.length > 0 || !!income.operation.event?.skipSavings) && !pending.length
   let afterBills = balances.spendable
   let projectedReserve = balances.reserved
-  for (const { template, operation, date } of events) {
-    if (operation || template.kind === 'income' || date < period.start || date >= period.end) continue
+  for (const { template } of pending) {
     if (template.kind === 'reserve') projectedReserve += template.amount
     const covered = template.kind === 'rent' ? Math.min(projectedReserve, template.amount) : 0
     projectedReserve -= covered
@@ -390,5 +419,6 @@ export function dashboard(budget: Budget, today: string) {
     .reduce((total, { amount }) => total + amount, 0)
   const limitRemaining = budget.forecast || period.limit > 0 ? period.limit - periodSpent : null
   const available = limitRemaining === null ? afterBills : Math.min(afterBills, limitRemaining)
-  return { ...balances, period, periodSpent, available, upcoming, limitRemaining, plannedCommitments: balances.spendable - afterBills }
+  return { ...balances, period, periodSpent, available, upcoming, limitRemaining, plannedCommitments: balances.spendable - afterBills,
+    income, group, nextPayoutName, actions, pending, optional, distributed }
 }

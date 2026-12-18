@@ -1,7 +1,89 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { budgetHistory, categoryTotals, dashboard, eventsForMonth, initialBudget, ledger, monthlyComparison, monthlyPlan, parseMoney, payoutLimitsForMonth, payoutPeriod, scheduledDate, shiftMonth, workingDays, type Budget } from '../lib/budget.ts'
+import { budgetHistory, categoryTotals, dashboard, eventsForMonth, initialBudget, ledger, monthlyComparison, monthlyPlan, parseMoney, payoutLimitsForMonth, payoutPeriod, scheduledDate, setSavingsSkipped, shiftMonth, workingDays, type Budget } from '../lib/budget.ts'
 import { backupSchema, budgetSchema } from '../lib/validation.ts'
+
+test('skipping savings survives reload, respects the limit and can be undone for one payout', () => {
+  const budget = structuredClone(initialBudget)
+  for (const template of budget.templates) {
+    if (template.kind === 'savings') template.amount = 4000
+    if (template.id === 'utilities') template.amount = 1000
+  }
+  const date = '2027-01-05'
+  budget.periodLimits[0] = 8000
+  budget.operations.push({ id: 'pay', date, amount: 10000, kind: 'income', note: '',
+    event: { month: '2027-01', templateId: 'salary' } })
+  assert.equal(dashboard(budget, date).available, 5000)
+  const saved = budgetSchema.parse(JSON.parse(JSON.stringify(setSavingsSkipped(budget, 'pay', true))))
+  const summary = dashboard(saved, date)
+  assert.deepEqual(summary.pending.map(e => e.template.id), ['utilities'])
+  assert.equal(summary.available, 8000)
+  assert.equal(summary.savings, 0)
+  assert.equal(saved.operations.length, 1)
+  assert.equal(dashboard(saved, '2027-01-20').pending[0].template.id, 'savings-second')
+  assert.equal(dashboard(setSavingsSkipped(saved, 'pay', false), date).available, 5000)
+  saved.operations.push({ id: 'bills', date, amount: 1000, kind: 'expense', categoryId: 'utilities', note: '',
+    event: { month: '2027-01', templateId: 'utilities' } })
+  assert.equal(dashboard(saved, date).distributed, true)
+  assert.equal(budgetSchema.safeParse(saved).success, true)
+  saved.operations.push({ id: 'transfer', date, amount: 4000, kind: 'savings', note: '',
+    event: { month: '2027-01', templateId: 'savings-first' } })
+  assert.equal(budgetSchema.safeParse(saved).success, false)
+})
+
+test('empty payout plan offers manual actions instead of marking salary distributed', () => {
+  const budget = structuredClone(initialBudget)
+  budget.operations.push({ id: 'pay', kind: 'income', amount: 50000, date: '2027-01-08', note: '',
+    event: { templateId: 'salary', month: '2027-01' } })
+  const summary = dashboard(budget, '2027-01-08')
+  assert.equal(summary.distributed, false)
+  assert.deepEqual(summary.optional.map(e => e.template.id), ['reserve-first', 'savings-first', 'utilities'])
+  assert.equal(summary.spendable, 50000)
+})
+
+test('the first pending action advances after each confirmed payment', () => {
+  for (const [date, steps] of [
+    ['2027-01-05', ['salary', 'reserve-first', 'savings-first', 'utilities']],
+    ['2027-01-20', ['advance', 'reserve-second', 'savings-second', 'rent']],
+  ] as const) {
+    const budget = structuredClone(initialBudget)
+    for (const template of budget.templates) template.amount = 10000
+    for (const templateId of steps) {
+      const { income, pending, distributed } = dashboard(budget, date)
+      const current = income.operation ? pending[0] : income
+      assert.equal(distributed, false)
+      assert.equal(current.template.id, templateId)
+      budget.operations.push({ id: templateId, date, kind: current.template.kind, categoryId: current.template.categoryId,
+        amount: 9000, note: '', event: { templateId, month: current.month } })
+    }
+    assert.equal(dashboard(budget, date).distributed, true)
+  }
+})
+
+test('salary checklist survives a late start and accepts transfers in any order at actual amounts', () => {
+  const budget: Budget = { ...structuredClone(initialBudget), startDate: '2027-01-08',
+    forecast: { salary: 100000, bonus: 0, tax: 0, savings: 6001, workdays: {} } }
+  budget.monthlyLimits['2027-01'] = { housing: 20001, utilities: 2000, food: 100000 }
+  const date = '2027-01-08'
+  function record(templateId: string, amount: number) {
+    const { kind, categoryId } = budget.templates.find(t => t.id === templateId)!
+    budget.operations.push({ id: templateId, kind, categoryId, amount, date, note: '', event: { templateId, month: '2027-01' } })
+  }
+  record('salary', 50000)
+  const summary = dashboard(budget, date)
+  assert.deepEqual(summary.pending.map(e => e.template.id), ['reserve-first', 'savings-first', 'utilities'])
+  assert.equal(summary.available, 35000)
+  record('savings-first', 4000)
+  assert.equal(dashboard(budget, date).available, 34000)
+  record('utilities', 2000)
+  assert.equal(dashboard(budget, date).distributed, false)
+  record('reserve-first', 10000)
+  assert.equal(dashboard(budget, date).distributed, true)
+  assert.equal(dashboard(budget, date).available, 34000)
+  const advance = dashboard(budget, '2027-01-20')
+  assert.deepEqual(advance.pending.map(e => e.template.amount), [10001, 3001, 20001])
+  assert.equal(advance.plannedCommitments, 13002)
+})
 
 test('calculates money in kopecks and bounds payment dates to the last day of the month', () => {
   assert.equal(parseMoney('120,07'), 12007)

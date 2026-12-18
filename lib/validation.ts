@@ -17,7 +17,7 @@ export const budgetSchema = z.object({
   templates: z.array(z.object({ id, name, kind, amount, day: z.number().int().min(1).max(31), categoryId: id.optional() })),
   operations: z.array(z.object({
     id, kind, date, amount: amount.min(1), note: z.string().max(240), categoryId: id.optional(),
-    event: z.object({ templateId: id, month }).optional(),
+    event: z.object({ templateId: id, month, skipSavings: z.boolean().optional() }).optional(),
   })).max(10000),
   forecast: z.object({
     salary: amount,
@@ -33,6 +33,7 @@ export const budgetSchema = z.object({
   const templates = new Map(budget.templates.map((template) => [template.id, template]))
   const operations = new Set<string>()
   const events = new Set<string>()
+  const skippedSavings = new Set<string>()
 
   if (categoryIds.size !== budget.categories.length || categoryNames.size !== budget.categories.length) {
     reject('Категории должны иметь разные названия.')
@@ -74,12 +75,23 @@ export const budgetSchema = z.object({
     }
     operations.add(operation.id)
     if (!operation.event) continue
+    if (operation.event.skipSavings) {
+      const { templateId, month } = operation.event
+      if (templateId !== 'salary' && templateId !== 'advance') {
+        reject('Пропустить накопления можно только для зарплаты или аванса.')
+        break
+      }
+      skippedSavings.add(`${templateId === 'salary' ? 'savings-first' : 'savings-second'}:${month}`)
+    }
     const key = `${operation.event.templateId}:${operation.event.month}`
     if (events.has(key) || templates.get(operation.event.templateId)?.kind !== operation.kind) {
       reject('Событие уже подтверждено или тип операции не соответствует плану.')
       break
     }
     events.add(key)
+  }
+  for (const key of skippedSavings) {
+    if (events.has(key)) reject('Перевод в накопления уже записан для этой выплаты.')
   }
 })
 

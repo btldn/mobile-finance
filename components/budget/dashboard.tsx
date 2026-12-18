@@ -6,7 +6,7 @@ import { ArrowDownLeft, ArrowUpRight, Check, ChevronLeft, ChevronRight, House, P
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
-import { dashboard, formatMonth, eventsForMonth, formatDay, isExpense, money, payoutLimitsForMonth, scheduledDate, shiftMonth, type Budget, type Operation } from '@/lib/budget'
+import { dashboard, payoutGroups, formatMonth, eventsForMonth, formatDay, isExpense, money, payoutLimitsForMonth, scheduledDate, setSavingsSkipped, shiftMonth, type Budget, type Operation } from '@/lib/budget'
 import { createId } from '@/lib/client'
 import { MonthPicker } from './navigation'
 
@@ -19,16 +19,22 @@ const quickActions = [
   { kind: 'reserve', label: 'В резерв', icon: House, tone: 'bg-reserve-surface' },
 ] as const
 
-const payoutGroups = [
-  { id: 'salary', title: 'Зарплата', actions: ['utilities', 'reserve-first', 'savings-first'], limitLabel: 'Лимит до аванса' },
-  { id: 'advance', title: 'Аванс', actions: ['reserve-second', 'savings-second'], limitLabel: 'Лимит до зарплаты' },
-] as const
-
 const signedMoney = (amount: number) => (amount > 0 ? '+' : '') + money(amount)
+const dayPlural = new Intl.PluralRules('ru-RU')
 
 const eventIcons = { income: ArrowDownLeft, expense: ReceiptText, reserve: Wallet, savings: PiggyBank, rent: House }
 
-export function Dashboard({ budget, today, month, setMonth, editable, onAll, onAdd, onEvent }: {
+const payoutStyles = {
+  income: { image: 'purse', color: 'bg-amount-surface' },
+  reserve: { image: 'house', color: 'bg-reserve-surface' },
+  savings: { image: 'savings', color: 'bg-savings-surface' },
+  expense: { image: 'bill', color: 'bg-expense-surface' },
+  rent: { image: 'house', color: 'bg-expense-surface' },
+  available: { image: 'income', color: 'bg-success-surface' },
+} as const
+
+export function Dashboard({ budget, today, month, setMonth, editable, onAll, onAdd, onEvent, onSave }: {
+  onSave: (budget: Budget) => Promise<void>
   budget: Budget
   today: string
   month: string
@@ -39,6 +45,27 @@ export function Dashboard({ budget, today, month, setMonth, editable, onAll, onA
   onEvent: (event: Event) => void
 }) {
   const [selectedDashboardMonth, setDashboardMonth] = useState<string>()
+  const [savingsError, setSavingsError] = useState('')
+  async function changeSavings(payout: Event, skip: boolean) {
+    if (!editable || !payout.operation) return
+    setSavingsError('')
+    try {
+      await onSave(setSavingsSkipped(budget, payout.operation.id, skip))
+    } catch (error) {
+      setSavingsError(error instanceof Error ? error.message : 'Не удалось сохранить решение по накоплениям.')
+    }
+  }
+
+  function skippedNotice(payout: Event, inPlan = false) {
+    if (!payout.operation?.event?.skipSavings) return null
+    return <div className={inPlan
+      ? 'flex flex-wrap items-center justify-between gap-x-2 rounded-xl bg-muted px-3 text-[13px] [&>span]:py-1.5'
+      : 'flex flex-wrap items-center justify-between gap-x-2 text-sm'}>
+      <span>Накопления пропущены</span>
+      <Button variant="ghost" className={inPlan ? 'px-0 text-[13px] underline underline-offset-4' : undefined}
+        disabled={!editable} onClick={() => changeSavings(payout, false)}>Отменить пропуск</Button>
+    </div>
+  }
   const [selectedPayoutMonth, setPayoutMonth] = useState<string>()
   const todayMonth = today.slice(0, 7)
   const dashboardMonth = selectedDashboardMonth ?? todayMonth
@@ -51,62 +78,91 @@ export function Dashboard({ budget, today, month, setMonth, editable, onAll, onA
   const monthlyRent = events.get('rent')!
   const showEvent = (event: Event) => !budget.forecast || !!event.operation || event.template.amount > 0
 
-  const nearbyMonths = [-1, 0, 1].map((offset) => eventsForMonth(budget, shiftMonth(dashboardMonth, offset)))
-  const scheduledPayouts = nearbyMonths.flatMap((monthEvents) =>
-    payoutGroups.map((group) => ({ group, monthEvents, income: monthEvents.find(({ template }) => template.id === group.id)! })))
-  const { income, group, monthEvents } = scheduledPayouts.findLast(({ income }) => income.date === summary.period.start)!
-  const rents = nearbyMonths.flat().filter(({ template, date }) => template.kind === 'rent' &&
-    date >= summary.period.start && date < summary.period.end)
-  const actions = [...group.actions.map((id) => monthEvents.find(({ template }) => template.id === id)!), ...rents]
-    .filter(({ date, operation, template }) => (!budget.startDate || date >= budget.startDate) && (!!operation || template.amount > 0))
-  const pending = actions.filter(({ operation }) => !operation)
+  const { income, group, nextPayoutName, actions, pending, optional, distributed } = summary
   const completed = [income, ...actions].filter(({ operation }) => operation)
-  const nextAction = income.operation ? pending[0] : undefined
-  const otherPending = nextAction ? pending.slice(1) : pending
-  const distributed = !!income.operation && !nextAction
-  const incomeDate = income.operation?.date ?? income.date
-  const nextPayout = scheduledPayouts.find(({ income }) => income.date === summary.period.end)
-  const nextPayoutName = nextPayout?.group.id === 'advance' ? 'аванса' : 'зарплаты'
+  const allocating = !!income.operation && !distributed
+  const emptyPlan = allocating && !actions.length
   const payoutLabel = group.id === 'salary' ? 'Записать зарплату' : 'Записать аванс'
-  const actionTitle = nextAction?.template.name ?? payoutLabel
-  const actionLabel = distributed ? 'Записать расход' : nextAction
-    ? isExpense(nextAction.template.kind) ? 'Записать оплату' : 'Записать перевод'
-    : 'Внести сумму'
-  const actionEvent = income.operation ? nextAction : income
-  const displayedEvent = nextAction ?? income
+  const checklist = emptyPlan ? optional : pending
+  const current = allocating ? checklist[0] : income
+  const actionTitle = allocating ? current.template.name : payoutLabel
+  const actionLabel = !current.template.amount || !allocating ? 'Внести сумму'
+    : isExpense(current.template.kind) ? 'Записать оплату' : 'Записать перевод'
+  const { image, color } = payoutStyles[distributed ? 'available' : current.template.kind]
   const spendingAmount = money(Math.max(0, summary.available))
+  const planSize = completed.length + pending.length + (income.operation ? 0 : 1)
+  // Обе даты в формате YYYY-MM-DD. День следующей выплаты уже относится к новому периоду.
+  const days = (Date.parse(summary.period.end) - Date.parse(dashboardDate)) / 86_400_000
+  const plural = dayPlural.select(days)
+  const dayLabel = plural === 'one' ? 'день' : plural === 'few' ? 'дня' : 'дней'
+  const spendingDetails = <>
+    <span className="block text-xs text-muted-foreground">
+      До {nextPayoutName} · <time className="whitespace-nowrap" dateTime={summary.period.end}>{formatDay(summary.period.end)}</time>
+      {days > 0 && <span className="whitespace-nowrap"> · {days} {dayLabel}</span>}
+    </span>
+    {summary.available < 0
+      ? <span className="block font-medium text-destructive">Не хватает {money(-summary.available)}</span>
+      : days > 0 && <span className="mt-1 block font-semibold text-foreground tabular-nums">
+          ≈ {money(Math.round(summary.available / days))} в день
+        </span>}
+  </>
 
   const wideAmount = distributed && spendingAmount.length > 9
+  const showFreeFunds = allocating && (
+    completed.some(({ template }) => template.kind === 'reserve') ||
+    (current.template.kind === 'rent' && summary.reserved >= current.template.amount)
+  )
   const funds = [
-    { tone: 'savings', label: 'Накопления', value: money(summary.savings) },
-    { tone: 'reserve', label: 'Резерв на аренду', value: money(summary.reserved) },
+    { tone: 'savings', icon: 'savings', label: 'Накопления', value: money(summary.savings) },
+    {
+      tone: 'reserve',
+      icon: showFreeFunds ? 'income' : 'reserve',
+      label: showFreeFunds ? 'Свободные' : 'Резерв на аренду',
+      value: showFreeFunds ? spendingAmount : money(summary.reserved),
+    },
   ] as const
   const wideFunds = funds.some(({ value }) => value.length > 10)
   const payoutDetails = (
-    <Card className={distributed ? 'min-w-0' : 'min-w-0 max-lg:-order-1'}>
-      <CardContent className="grid gap-3">
-        {otherPending.length > 0 && <div className="border-border not-first:border-t not-first:pt-3">
-          <h3 className="text-sm font-medium">План действий</h3>
-          <EventList events={otherPending} today={dashboardDate} editable={editable} onEvent={onEvent} rentReserve={summary.reserved} />
+    <Card className={distributed ? 'min-w-0 max-lg:order-1' : 'min-w-0 max-lg:-order-1'}>
+      <CardContent className="grid grid-cols-1 gap-2">
+        <div className="grid gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xl font-bold tracking-tight">План действий</h2>
+            {!emptyPlan && <span className="shrink-0 font-medium text-muted-foreground tabular-nums">
+              <span className="sr-only">Выполнено </span>{completed.length} из {planSize}
+            </span>}
+          </div>
+          {!emptyPlan && <div className="mb-1 flex gap-1" aria-hidden>
+            {Array.from({ length: planSize }, (_, index) =>
+              <span key={index} className={`h-1.5 flex-1 rounded-full ${index < completed.length ? 'bg-success' : 'bg-border'}`} />)}
+          </div>}
+        </div>
+        {checklist.length > 0 && <div>
+          {emptyPlan && <p className="text-sm text-muted-foreground">
+            Укажи суммы вручную или задай план в разделе «Настройки» → «{budget.forecast ? 'Платежи и накопления' : 'Ручной план'}».
+          </p>}
+          <EventList prominent events={checklist} today={dashboardDate} editable={editable} onEvent={onEvent} rentReserve={summary.reserved} />
         </div>}
-        {completed.length > 0 && <section className="border-border not-first:border-t not-first:pt-3" aria-labelledby="completed-payout-heading">
-          <h3 id="completed-payout-heading" className="text-sm font-medium">Выполнено</h3>
+        {skippedNotice(income, true)}
+        {income.operation && optional.length > 0 && !emptyPlan && <Disclosure title="Добавить вне плана">
+          <EventList events={optional} today={dashboardDate} editable={editable} onEvent={onEvent} />
+        </Disclosure>}
+        {completed.length > 0 && <section className="not-first:pt-2" aria-labelledby="completed-payout-heading">
+          <h3 id="completed-payout-heading" className="text-sm font-semibold">Выполнено</h3>
           <EventList events={completed} today={dashboardDate} editable={editable} onEvent={onEvent} />
         </section>}
-        <div className="grid gap-1 border-border not-first:border-t not-first:pt-3">
-          {!distributed && <>
-            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-              <h3 className="font-medium">Осталось на повседневные расходы</h3>
-              {income.operation && <strong className="wrap-anywhere tabular-nums">{spendingAmount}</strong>}
-            </div>
-            {income.operation ? <p className="text-xs text-muted-foreground">
-              До {nextPayoutName} · <time dateTime={summary.period.end}>{formatDay(summary.period.end)}</time>
-              {summary.available < 0 && <span className="block text-destructive">Не хватает {money(-summary.available)}</span>}
-            </p> : <p className="text-xs text-muted-foreground">После записи выплаты</p>}
-          </>}
-          <AvailableBreakdown summary={summary} />
+        <div className="grid grid-cols-1 gap-1">
+          {emptyPlan ? <p>Остаток до распределения · {money(summary.spendable)}</p> : !distributed &&
+            <div className="rounded-2xl bg-savings-surface px-4 py-3 wrap-anywhere">
+              <h3 className="font-medium">На повседневные расходы</h3>
+              {income.operation ? <>
+                <strong className="my-1 block text-2xl tracking-tight tabular-nums">{spendingAmount}</strong>
+                {spendingDetails}
+              </> : <p className="text-xs text-muted-foreground">После записи выплаты</p>}
+            </div>}
+          {!emptyPlan && <AvailableBreakdown summary={summary} />}
+          <PayoutReconciliation income={income} actions={actions} distributed={distributed} />
         </div>
-        <PayoutReconciliation income={income} actions={actions} distributed={distributed} />
       </CardContent>
     </Card>
   )
@@ -121,10 +177,10 @@ export function Dashboard({ budget, today, month, setMonth, editable, onAll, onA
       <Button variant="ghost" size="icon" aria-label="Следующий месяц" disabled={dashboardMonth >= '2199-12'}
         onClick={() => setDashboardMonth(shiftMonth(dashboardMonth, 1))}><ChevronRight aria-hidden /></Button>
     </div>
-    <div className="dashboard-balance contents lg:col-span-2 lg:grid lg:gap-4 lg:rounded-3xl lg:p-6">
-      <Card tone="balance" className="max-lg:-order-2 lg:flex lg:items-center lg:justify-between lg:gap-4 lg:bg-transparent" aria-labelledby="current-payout-heading" aria-describedby="current-payout-label">
+    <div className={`dashboard-balance contents lg:col-span-2 lg:grid lg:gap-4 lg:rounded-3xl lg:p-6 ${color}`}>
+      <Card className={`max-lg:-order-2 lg:flex lg:items-center lg:justify-between lg:gap-4 lg:bg-transparent ${color}`} aria-labelledby="current-payout-heading" aria-describedby="current-payout-label">
         <CardHeader className="relative min-h-36 content-center gap-1 pb-1 lg:min-h-28 lg:min-w-0 lg:flex-1 lg:p-0 lg:[container-type:inline-size]">
-          {!wideAmount && <Illustration name="purse" className="absolute top-1/2 right-2 size-[min(32vw,9rem)] -translate-y-1/2 lg:right-3 lg:size-28" />}
+          {!wideAmount && <Illustration name={image} className="absolute top-1/2 right-2 size-[min(32vw,9rem)] -translate-y-1/2 lg:right-3 lg:size-28" />}
           <div className={wideAmount ? "grid gap-1" : "relative grid w-[65%] gap-1"}>
             <p id="current-payout-label" className="font-semibold">{distributed ? 'Доступно' : group.title}</p>
             <CardTitle id="current-payout-heading" aria-live="polite"
@@ -132,32 +188,35 @@ export function Dashboard({ budget, today, month, setMonth, editable, onAll, onA
                 ? spendingAmount.length > 12 ? 'text-[clamp(1.375rem,7.8vw,2.5rem)] tabular-nums'
                   : 'text-[length:var(--font-size-amount)] lg:text-[clamp(2rem,10cqw,3rem)] tabular-nums'
                 : 'text-[length:var(--font-size-action)]'}`}>
-              {distributed ? <span key={spendingAmount} className="balance-value block">{spendingAmount}</span> : actionTitle}
+              <span key={distributed ? spendingAmount : current.template.id} className="balance-value block">
+                {distributed ? spendingAmount : actionTitle}
+              </span>
             </CardTitle>
-            {distributed ? <p className="text-sm text-muted-foreground">
-              До {nextPayoutName} · <time className="whitespace-nowrap" dateTime={summary.period.end}>{formatDay(summary.period.end)}</time>
-              {summary.available < 0 && <span className="block text-xs text-destructive">Не хватает {money(-summary.available)}</span>}
-            </p> : <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-muted-foreground">
-              <span>По плану</span>
-              <strong className={`wrap-anywhere font-semibold tabular-nums ${eventAmountColor(displayedEvent)}`}>{eventAmount(displayedEvent)}</strong>
-              <time dateTime={nextAction?.date ?? incomeDate} className="text-xs">
-                {nextAction ? `Срок ${formatDay(nextAction.date)}` : formatDay(incomeDate)}
-              </time>
-              {nextAction && nextAction.date < dashboardDate && <StatusBadge tone="error">Просрочено</StatusBadge>}
-              {nextAction?.template.kind === 'rent' && <span className="text-xs tabular-nums">В резерве {money(summary.reserved)}</span>}
+            {distributed ? <p className="text-sm wrap-anywhere">{spendingDetails}</p> : <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-muted-foreground">
+              {current.template.amount > 0 ? <>
+                <span>По плану</span>
+                <strong className={`wrap-anywhere text-base tabular-nums ${eventAmountColor(current)}`}>{eventAmount(current)}</strong>
+                <time dateTime={current.date} className="text-xs">{formatDay(current.date)}</time>
+              </> : 'Укажи сумму вручную'}
+              {current.template.kind === 'rent' && <span className="text-xs tabular-nums">В резерве {money(summary.reserved)}</span>}
             </p>}
           </div>
         </CardHeader>
-        <CardContent className="grid gap-3 px-4 pt-3 pb-4 sm:px-5 sm:pb-5 lg:p-0">
+        <CardContent className="grid min-w-0 gap-3 px-4 pt-3 pb-4 sm:px-5 sm:pb-5 lg:p-0">
           <Button size="hero" className="min-w-0 wrap-anywhere whitespace-normal lg:px-6 lg:text-base" disabled={!editable}
-            aria-describedby="current-payout-heading" onClick={() => actionEvent ? onEvent(actionEvent) : onAdd()}>{distributed && <Plus aria-hidden />}{actionLabel}</Button>
+            aria-describedby="current-payout-heading" onClick={() => distributed ? onAdd() : onEvent(current)}>
+            {distributed ? <><Plus aria-hidden /> Записать расход</> : actionLabel}
+          </Button>
+          {allocating && current.template.kind === 'savings' && <Button variant="ghost" disabled={!editable}
+            onClick={() => changeSavings(income, true)}>Пропустить в этот раз</Button>}
+          {savingsError && <p role="alert" className="text-sm text-destructive">{savingsError}</p>}
         </CardContent>
       </Card>
 
       <div className={wideFunds ? 'grid gap-3 sm:grid-cols-2' : 'grid grid-cols-2 gap-3'}>
-        {funds.map(({ tone, label, value }) => <Card key={tone} tone={tone} className="lg:bg-card/80">
+        {funds.map(({ tone, icon, label, value }) => <Card key={tone} tone={tone} className="lg:bg-card/80">
           <CardContent className="flex h-full flex-col p-3 pt-1 sm:pt-2 lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:items-center lg:gap-x-4 lg:p-4">
-            <Illustration name={tone} className="mx-auto size-24 lg:row-span-2 lg:size-16" />
+            <Illustration name={icon} className="mx-auto size-24 lg:row-span-2 lg:size-16" />
             <h3 className="mt-auto wrap-anywhere font-semibold">{label}</h3>
             <strong className="block wrap-anywhere text-[clamp(1.125rem,5.9vw,1.5rem)] tracking-tight tabular-nums">
               {value}
@@ -175,25 +234,25 @@ export function Dashboard({ budget, today, month, setMonth, editable, onAll, onA
           {label}
         </Button>)}
     </section>
-    <section aria-labelledby="recent-heading" className="min-w-0 lg:rounded-3xl lg:bg-card lg:px-5 lg:pt-3 lg:pb-1">
-      <div className="mb-1 flex items-center justify-between">
-        <h2 id="recent-heading" className="text-xl font-bold tracking-tight">Последние операции</h2>
+    {payoutDetails}
+    <section aria-labelledby="recent-heading" className="min-w-0 lg:rounded-3xl lg:bg-card lg:px-5 lg:py-2">
+      <div className="flex items-center justify-between">
+        <h2 id="recent-heading" className="text-base font-semibold">Последние операции</h2>
         <Button variant="ghost" onClick={() => { setMonth(dashboardMonth); onAll() }}>Все <ChevronRight /></Button>
       </div>
       <Card className="px-4 lg:px-0">
         <OperationList budget={budget} month={dashboardMonth} limit={3} />
       </Card>
     </section>
-    {payoutDetails}
 
-    <Card className="lg:col-span-2">
+    <Card className="max-lg:order-2 lg:col-span-2">
       <Disclosure title="Выплаты за месяц" className="px-4 py-1 sm:px-5">
         <MonthPicker month={payoutMonth} onChange={setPayoutMonth} />
         <div className="grid gap-4">
           {payoutGroups.map(({ id, title, actions, limitLabel }, index) => {
             const income = events.get(id)!
             const allocations = actions.map((action) => events.get(action)!).filter(showEvent)
-            const pending = allocations.filter((event) => !event.operation)
+            const pending = allocations.filter((event) => !event.operation && !event.skipped)
             const completed = allocations.filter((event) => event.operation)
             const date = income.operation?.date ?? income.date
             const difference = income.operation ? income.operation.amount - income.template.amount : 0
@@ -218,6 +277,7 @@ export function Dashboard({ budget, today, month, setMonth, editable, onAll, onA
                   {difference !== 0 && <p className="wrap-anywhere tabular-nums">{signedMoney(difference)} к плану</p>}
                 </div>
               </div>
+              {skippedNotice(income)}
               {allocations.length > 0 && <div className="grid gap-1 px-3">
                 {pending.length > 0 && <h3 className="text-sm font-medium text-muted-foreground">После выплаты</h3>}
                 <PayoutActions pending={pending} completed={completed} today={today} editable={editable} onEvent={onEvent} />
@@ -236,7 +296,7 @@ export function Dashboard({ budget, today, month, setMonth, editable, onAll, onA
       </Disclosure>
     </Card>
 
-    {!distributed && <div className="lg:hidden"><Button variant="outline" onClick={() => onAdd()} disabled={!editable}><Plus /> Записать операцию</Button></div>}
+    {!distributed && <div className="max-lg:order-3 lg:hidden"><Button variant="outline" onClick={() => onAdd()} disabled={!editable}><Plus /> Записать операцию</Button></div>}
   </div>
 }
 
@@ -249,7 +309,7 @@ function PayoutReconciliation({ income, actions, distributed }: { income: Event;
     // Перевод в резерв уже уменьшил остаток выплаты, поэтому аренду здесь сверяем отдельно.
     if (template.kind === 'rent') continue
     plan -= template.amount
-    fact -= operation!.amount
+    fact -= operation?.amount ?? 0
   }
   const difference = fact - plan
   const matches = income.operation.amount === income.template.amount &&
@@ -326,14 +386,19 @@ function PayoutActions({ pending, completed, today, editable, onEvent }: {
   </div>
 }
 
-function EventIcon({ kind }: { kind: Operation['kind'] }) {
+function EventIcon({ kind, inPlan, done }: { kind: Operation['kind']; inPlan?: boolean; done?: boolean }) {
   const Icon = eventIcons[kind]
-  return <span className="grid size-7 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground" aria-hidden>
+  if (!inPlan) return <span className="grid size-7 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground" aria-hidden>
     <Icon className="size-4" />
+  </span>
+  return <span className="relative size-9" aria-hidden>
+    <Illustration name={kind === 'reserve' ? 'reserve' : payoutStyles[kind].image} className="size-full" />
+    {done && <Check className="absolute -right-0.5 -bottom-0.5 rounded-full bg-success p-0.5 text-card ring-2 ring-card" strokeWidth={3} />}
   </span>
 }
 
-function EventList({ events, today, editable, onEvent, rentReserve, separated = true }: {
+function EventList({ events, today, editable, onEvent, rentReserve, separated = true, prominent = false }: {
+  prominent?: boolean
   events: Event[]
   today: string
   editable: boolean
@@ -345,31 +410,44 @@ function EventList({ events, today, editable, onEvent, rentReserve, separated = 
     {events.map((event) => {
       const { operation, template } = event
       const date = operation?.date ?? event.date
-      const overdue = !operation && event.date < today
+      const overdue = !operation && template.kind !== 'savings' && template.amount > 0 && event.date < today
       const difference = operation ? operation.amount - template.amount : 0
+      const rent = template.kind === 'rent' && rentReserve !== undefined && template.amount > 0
+      const coverage = rent ? Math.max(0, Math.min(rentReserve, template.amount)) : 0
       return <li key={`${event.month}-${template.id}`}>
         <Button variant="ghost" disabled={!editable} onClick={() => onEvent(event)}
-          className="grid w-full grid-cols-[auto_minmax(0,1fr)_fit-content(42%)_auto] gap-2 px-0 py-2 text-left disabled:opacity-100">
-          <EventIcon kind={template.kind} />
-          <span className="wrap-anywhere">
-            <span className="sr-only">{operation ? 'Изменить' : 'Подтвердить'} · </span>
-            {operation && <Check className="mr-1 inline-block align-text-bottom text-success" aria-hidden />}
-            {template.name}
-            <span className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-xs font-normal text-muted-foreground">
+          className={`grid w-full gap-2 text-left disabled:opacity-100 ${rent
+            ? 'grid-cols-[auto_minmax(0,1fr)_auto] rounded-2xl bg-reserve-surface p-3 hover:bg-reserve-surface/75'
+            : 'grid-cols-[auto_minmax(0,1fr)_fit-content(42%)_auto] px-0 py-2'} ${separated && !rent ? 'rounded-xl' : ''} ${prominent ? 'text-base font-semibold' : ''}`}>
+          <EventIcon kind={template.kind} inPlan={separated} done={separated && !!operation} />
+          <span className={separated ? 'grid gap-0.5 wrap-anywhere' : 'wrap-anywhere'}>
+            <span>
+              <span className="sr-only">{operation ? 'Изменить' : 'Подтвердить'} · </span>
+              {operation && !separated && <Check className="mr-1 inline-block align-text-bottom text-success" aria-hidden />}
+              {template.name}
+            </span>
+            <span className={`flex flex-wrap items-center gap-y-0.5 text-xs font-normal text-muted-foreground ${separated ? 'gap-x-3' : 'gap-x-1'}`}>
               <time dateTime={date}>{formatDay(date)}</time>
               {overdue && <StatusBadge tone="error">Просрочено</StatusBadge>}
             </span>
-            {template.kind === 'rent' && rentReserve !== undefined && <span className="block text-xs font-normal text-muted-foreground">
-              В резерве <span className="tabular-nums">{money(rentReserve)}</span>
-            </span>}
           </span>
-          <span className={`wrap-anywhere text-right font-semibold tabular-nums ${eventAmountColor(event)}`}>
+          <span className={`wrap-anywhere tabular-nums ${rent ? 'col-span-full text-xl' : 'text-right'} ${separated ? 'self-start' : ''} ${prominent ? 'font-bold' : 'font-semibold'} ${eventAmountColor(event)}`}>
             {eventAmount(event)}
             {difference !== 0 && <span className={`block text-xs font-normal ${isExpense(template.kind) && difference > 0 ? 'text-destructive' : 'text-muted-foreground'}`}>
               {signedMoney(difference)} к плану
             </span>}
           </span>
-          {editable && (operation ? <ChevronRight className="text-muted-foreground" aria-hidden /> : <Plus className="text-muted-foreground" aria-hidden />)}
+          {editable && (operation ? <ChevronRight className="text-muted-foreground" aria-hidden /> : <Plus className={rent ? 'col-start-3 row-start-1 text-success' : 'text-muted-foreground'} aria-hidden />)}
+          {rent && <span className="col-span-full grid grid-cols-1 gap-1.5 text-xs font-medium tabular-nums">
+            <Progress value={coverage} max={template.amount} aria-label="Резерв на аренду"
+              className="bg-card/80 [&::-webkit-progress-bar]:bg-transparent [&::-webkit-progress-value]:bg-success [&::-moz-progress-bar]:bg-success" />
+            <span className="flex flex-wrap justify-between gap-x-2">
+              <span className="wrap-anywhere">В резерве {money(rentReserve)}</span>
+              <span className="font-semibold text-success">
+                {coverage > 0 && coverage * 100 < template.amount ? '<1' : Math.floor(coverage * 100 / template.amount)}%
+              </span>
+            </span>
+          </span>}
         </Button>
       </li>
     })}
