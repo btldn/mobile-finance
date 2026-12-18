@@ -33,7 +33,9 @@ const payoutStyles = {
   available: { image: 'income', color: 'bg-success-surface' },
 } as const
 
-export function Dashboard({ budget, today, month, setMonth, editable, onAll, onAdd, onEvent, onSave }: {
+export function Dashboard({ receiptOperationIds, onOpenReceipt, budget, today, month, setMonth, editable, onAll, onAdd, onEvent, onSave }: {
+  receiptOperationIds?: string[]
+  onOpenReceipt: (operation: Operation) => void
   onSave: (budget: Budget) => Promise<void>
   budget: Budget
   today: string
@@ -240,8 +242,12 @@ export function Dashboard({ budget, today, month, setMonth, editable, onAll, onA
         <h2 id="recent-heading" className="text-base font-semibold">Последние операции</h2>
         <Button variant="ghost" onClick={() => { setMonth(dashboardMonth); onAll() }}>Все <ChevronRight /></Button>
       </div>
-      <Card className="px-4 lg:px-0">
-        <OperationList budget={budget} month={dashboardMonth} limit={3} />
+      <Card className="px-4 lg:px-0
+        [&_li]:gap-x-2 [&_li]:py-2 lg:[&_li]:py-2.5
+        [&_li>span]:size-8 [&_li_svg]:size-4
+        [&_li_p:first-child]:text-sm [&_li_p:first-child]:font-medium
+        [&_li>p]:text-sm [&_li>p]:font-semibold">
+        <OperationList receiptOperationIds={receiptOperationIds} onOpenReceipt={onOpenReceipt} budget={budget} month={dashboardMonth} limit={3} />
       </Card>
     </section>
 

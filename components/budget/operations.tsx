@@ -44,6 +44,7 @@ function OperationIcon({ kind, categoryId, className }: { kind: Kind; categoryId
 
 function monthEntries(budget: Budget, month: string) {
   return budget.operations.filter(({ date }) => date.startsWith(month))
+    .reverse() // При равных датах сортировка сохранит обратный порядок добавления.
     .sort((a, b) => b.date.localeCompare(a.date))
 }
 
@@ -94,13 +95,19 @@ export function Operations({ budget, month, today, setMonth, editable, onEdit, o
   </div>
 }
 
-export function OperationList({ budget, month, limit }: { budget: Budget; month: string; limit: number }) {
+export function OperationList({ budget, month, limit, receiptOperationIds, onOpenReceipt }: {
+  budget: Budget; month: string; limit: number
+  receiptOperationIds?: string[]
+  onOpenReceipt: (operation: Operation) => void
+}) {
   const operations = monthEntries(budget, month).slice(0, limit)
-  return operations.length ? <OperationRows budget={budget} operations={operations} />
+  return operations.length ? <OperationRows budget={budget} operations={operations}
+    receiptOperationIds={receiptOperationIds} onOpenReceipt={onOpenReceipt} />
     : <p className="py-4 text-center text-muted-foreground">За этот месяц операций пока нет.</p>
 }
 
-function OperationRows({ budget, operations, editable, onEdit, receiptOperationIds }: {
+function OperationRows({ budget, operations, editable, onEdit, receiptOperationIds, onOpenReceipt = onEdit }: {
+  onOpenReceipt?: (operation: Operation) => void
   budget: Budget
   operations: Operation[]
   editable?: boolean
@@ -127,9 +134,13 @@ function OperationRows({ budget, operations, editable, onEdit, receiptOperationI
           {subtitle !== title && <p className="wrap-anywhere text-xs text-muted-foreground">{subtitle}</p>}
         </div>
         <p className={cn('wrap-anywhere text-base font-bold tabular-nums', onEdit && 'max-[420px]:col-start-2', incoming && 'text-success', expense && 'text-destructive')}>{amount}</p>
-        {onEdit && <Button className="max-[420px]:col-start-3 max-[420px]:row-span-2 max-[420px]:row-start-1" variant="ghost" size="icon"
-          disabled={!editable && !hasReceipt} aria-label={`${hasReceipt ? 'Открыть чек' : 'Изменить операцию'} «${title}», ${amount}, ${formatDay(operation.date)}`}
-          onClick={() => onEdit(operation)}>{hasReceipt ? <ReceiptText /> : <Pencil />}</Button>}
+        {hasReceipt && onOpenReceipt ? <Button variant="ghost"
+          className="col-start-2 -mb-2 w-fit justify-self-start rounded-lg px-0 underline underline-offset-4"
+          aria-label={`Открыть чек «${title}», ${amount}, ${formatDay(operation.date)}`}
+          onClick={() => onOpenReceipt(operation)}><ReceiptText aria-hidden />Открыть чек</Button>
+          : onEdit && <Button className="max-[420px]:col-start-3 max-[420px]:row-span-2 max-[420px]:row-start-1" variant="ghost" size="icon"
+            disabled={!editable} aria-label={`Изменить операцию «${title}», ${amount}, ${formatDay(operation.date)}`}
+            onClick={() => onEdit(operation)}><Pencil /></Button>}
       </li>
     })}
   </ul>
