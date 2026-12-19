@@ -35,6 +35,7 @@ export const budgetSchema = z.object({
   const events = new Set<string>()
   const skippedSavings = new Set<string>()
 
+  if (!categoryIds.has('other') || !categoryIds.has('food')) reject('Нельзя удалить системную категорию.')
   if (categoryIds.size !== budget.categories.length || categoryNames.size !== budget.categories.length) {
     reject('Категории должны иметь разные названия.')
   }

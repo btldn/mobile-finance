@@ -193,6 +193,24 @@ export function fixedExpenseTemplate(budget: Budget, categoryId: string) {
   return budget.templates.find((template) => isExpense(template.kind) && template.categoryId === categoryId)
 }
 
+export function canDeleteCategory(budget: Budget, id: string) {
+  return id !== 'other' && id !== 'food' && !fixedExpenseTemplate(budget, id)
+}
+
+export function deleteCategory(budget: Budget, id: string, target: string): Budget {
+  if (!canDeleteCategory(budget, id) || !budget.categories.some(c => c.id === id) ||
+      id === target || !budget.categories.some(c => c.id === target)) {
+    throw new Error('Проверь категории для переноса расходов.')
+  }
+  const monthlyLimits = structuredClone(budget.monthlyLimits)
+  for (const limits of Object.values(monthlyLimits)) delete limits[id]
+  return {
+    ...budget, monthlyLimits,
+    categories: budget.categories.filter(c => c.id !== id),
+    operations: budget.operations.map(op => op.categoryId === id ? { ...op, categoryId: target } : op),
+  }
+}
+
 function plannedCategoryLimit(budget: Budget, category: Category, month: string) {
   const fixed = fixedExpenseTemplate(budget, category.id)
   const base = fixed && (budget.forecast || fixed.amount > 0) ? fixed.amount : category.limit

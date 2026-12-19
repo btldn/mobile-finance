@@ -6,10 +6,10 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import { ResponsiveDialog } from '@/components/ui/responsive-dialog'
-import { iconLabels, budgetHistory, categoryTotals, eventsForMonth, fixedExpenseTemplate, formatMonth, isExpense, money, monthlyComparison, parseMoney, payoutPlanThrough, scheduledDate, type Budget, type Category } from '@/lib/budget'
+import { canDeleteCategory, deleteCategory, iconLabels, budgetHistory, categoryTotals, eventsForMonth, fixedExpenseTemplate, formatMonth, isExpense, money, monthlyComparison, parseMoney, payoutPlanThrough, scheduledDate, type Budget, type Category } from '@/lib/budget'
 import { createId } from '@/lib/client'
 import { cn } from '@/lib/utils'
-import { Field, MoneyInput, Notice } from './controls'
+import { Field, MoneyInput, Notice, Select } from './controls'
 import { MonthPicker } from './navigation'
 
 export function Categories({ budget, month, setMonth, today, planDate, editable, busy, onSave }: {
@@ -26,6 +26,7 @@ export function Categories({ budget, month, setMonth, today, planDate, editable,
   const [error, setError] = useState('')
   const [view, setView] = useState<'month' | 'all'>('month')
   const reportHeading = useRef<HTMLHeadingElement>(null)
+  const [deleting, setDeleting] = useState(false)
   const { categories } = budget
   const comparison = view === 'month' ? monthlyComparison(budget, month, today) : null
   const monthEnd = scheduledDate(month, 31)
@@ -38,6 +39,11 @@ export function Categories({ budget, month, setMonth, today, planDate, editable,
     setError('')
     const form = new FormData(event.currentTarget)
     try {
+      if (deleting && category) {
+        await onSave(deleteCategory(budget, category.id, String(form.get('target'))))
+        close()
+        return
+      }
       const name = String(form.get('name')).trim()
       if (!name) throw new Error('Введи название категории.')
       const current = selected === 'new' ? undefined : selected
@@ -64,7 +70,7 @@ export function Categories({ budget, month, setMonth, today, planDate, editable,
   const fixed = template && (budget.forecast || template.amount > 0) ? template : undefined
   const defaultIcon = category?.icon ?? (category && Object.hasOwn(iconLabels, category.id) ? category.id : 'other')
   const override = category ? budget.monthlyLimits[month]?.[category.id] : undefined
-  const close = () => { setSelected(null); setError('') }
+  const close = () => { setDeleting(false); setSelected(null); setError('') }
 
   function changeMonth(next: string) {
     close()
@@ -113,9 +119,18 @@ export function Categories({ budget, month, setMonth, today, planDate, editable,
           </ul>
         </CardContent>
       </Card>
-      <ResponsiveDialog open={!!selected} onClose={close} busy={busy} title={category ? 'Редактирование категории' : 'Новая категория'}>
+      <ResponsiveDialog open={!!selected} onClose={close} busy={busy} title={deleting ? 'Удалить категорию?' : category ? 'Редактирование категории' : 'Новая категория'}>
         {selected &&
-          <form key={category?.id ?? 'new'} onSubmit={submit} className="grid gap-4">
+          <form key={category?.id ?? 'new'} onSubmit={submit} className="grid gap-4" noValidate={deleting}>
+            {deleting && category && <>
+              <p className="wrap-anywhere text-sm">«{category.name}» и её лимиты за все месяцы будут удалены. Расходов для переноса: {budget.operations.filter(op => op.categoryId === category.id).length}.</p>
+              <Field label="Перенести расходы в">
+                <Select name="target" defaultValue="other" autoFocus disabled={!editable}>
+                  {categories.filter(c => c.id !== category.id).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </Select>
+              </Field>
+            </>}
+            <fieldset disabled={deleting || !editable} className={deleting ? 'hidden' : 'grid min-w-0 gap-4'}>
             <Field label="Название"><Input name="name" defaultValue={category?.name} maxLength={80} required disabled={!editable} /></Field>
             {automatic ? <p className="text-sm text-muted-foreground">Лимит за {formatMonth(month)} · {money(categoryTotals(budget, category, month).limit)}. Сюда автоматически попадает остаток планового дохода после накоплений, платежей и остальных лимитов.</p>
               : <div className="grid gap-4 sm:grid-cols-2">
@@ -136,10 +151,14 @@ export function Categories({ budget, month, setMonth, today, planDate, editable,
                 </label>)}
               </div>
             </fieldset>
+            </fieldset>
             {error && <Notice error>{error}</Notice>}
-            <div className="grid gap-2 sm:flex sm:justify-end">
-              <Button type="submit" disabled={!editable}>Сохранить</Button>
-              <Button variant="outline" onClick={close} disabled={busy}>Отмена</Button>
+            <div className="grid gap-2 sm:flex sm:flex-wrap sm:justify-end">
+              {deleting ? <Button type="submit" variant="destructive-solid" disabled={!editable || busy}>Удалить и перенести</Button>
+                : <Button type="submit" disabled={!editable}>Сохранить</Button>}
+              <Button variant="outline" onClick={deleting ? () => { setDeleting(false); setError('') } : close} disabled={busy}>Отмена</Button>
+              {!deleting && category && canDeleteCategory(budget, category.id) &&
+                <Button variant="destructive" disabled={!editable} onClick={() => { setDeleting(true); setError('') }}>Удалить категорию</Button>}
             </div>
           </form>}
       </ResponsiveDialog>

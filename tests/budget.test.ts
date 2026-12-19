@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { budgetHistory, categoryTotals, dashboard, eventsForMonth, initialBudget, ledger, monthlyComparison, monthlyPlan, parseMoney, payoutLimitsForMonth, payoutPeriod, scheduledDate, setSavingsSkipped, shiftMonth, workingDays, type Budget } from '../lib/budget.ts'
+import { deleteCategory, budgetHistory, categoryTotals, dashboard, eventsForMonth, initialBudget, ledger, monthlyComparison, monthlyPlan, parseMoney, payoutLimitsForMonth, payoutPeriod, scheduledDate, setSavingsSkipped, shiftMonth, workingDays, type Budget } from '../lib/budget.ts'
 import { backupSchema, budgetSchema } from '../lib/validation.ts'
 
 test('Аванс из старой выписки учитывает выходные и позволяет пропустить накопления', () => {
@@ -279,6 +279,20 @@ test('category icons survive validation and unknown keys are rejected', () => {
   b.categories[0].icon = 'coffee'
   assert.equal(budgetSchema.parse(b).categories[0].icon, 'coffee')
   assert.equal(budgetSchema.safeParse({ ...b, categories: b.categories.map(c => ({ ...c, icon: 'unknown' })) }).success, false)
+})
+
+test('category removal transfers history and clears only its own limits', () => {
+  const b = structuredClone(initialBudget)
+  b.monthlyLimits = { '2027-04': { lunch: 10, food: 20 }, '2027-05': { lunch: 15 } }
+  b.operations.push({ id: 'one', kind: 'expense', categoryId: 'lunch', date: '2027-04-01', note: '', amount: 100 })
+  for (const target of ['other', 'food']) {
+    const next = deleteCategory(b, 'lunch', target)
+    assert.deepEqual(next.operations, [{ ...b.operations[0], categoryId: target }])
+    assert.deepEqual(next.monthlyLimits, { '2027-04': { food: 20 }, '2027-05': {} })
+    assert.ok(!next.categories.some(c => c.id === 'lunch'))
+  }
+  for (const id of ['other', 'food', 'housing', 'utilities', 'missing', 'lunch'])
+    assert.throws(() => deleteCategory(b, id, 'lunch'))
 })
 
 test('budget history includes Excel, current, operation and override months with consistent totals', () => {
