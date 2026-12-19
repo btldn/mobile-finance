@@ -97,17 +97,19 @@ export function Dashboard({ receiptOperationIds, onOpenReceipt, budget, today, m
   const days = (Date.parse(summary.period.end) - Date.parse(dashboardDate)) / 86_400_000
   const plural = dayPlural.select(days)
   const dayLabel = plural === 'one' ? 'день' : plural === 'few' ? 'дня' : 'дней'
-  const spendingDetails = <>
+  const spendingPeriod = (
     <span className="block text-xs text-muted-foreground">
       До {nextPayoutName} · <time className="whitespace-nowrap" dateTime={summary.period.end}>{formatDay(summary.period.end)}</time>
       {days > 0 && <span className="whitespace-nowrap"> · {days} {dayLabel}</span>}
     </span>
-    {summary.available < 0
+  )
+  const dailyBudget = summary.available < 0
       ? <span className="block font-medium text-destructive">Не хватает {money(-summary.available)}</span>
-      : days > 0 && <span className="mt-1 block font-semibold text-foreground tabular-nums">
+      : days > 0 && <span className={distributed
+          ? 'mt-1 block font-semibold text-foreground tabular-nums'
+          : 'rounded-xl bg-success-surface px-3 py-1.5 font-semibold text-success tabular-nums'}>
           ≈ {money(Math.round(summary.available / days))} в день
-        </span>}
-  </>
+        </span>
 
   const wideAmount = distributed && spendingAmount.length > 9
   const showFreeFunds = allocating && (
@@ -115,15 +117,15 @@ export function Dashboard({ receiptOperationIds, onOpenReceipt, budget, today, m
     (current.template.kind === 'rent' && summary.reserved >= current.template.amount)
   )
   const funds = [
-    { tone: 'savings', icon: 'savings', label: 'Накопления', value: money(summary.savings) },
+    { tone: 'savings', icon: 'savings', label: 'Накопления', value: money(summary.savings), showBudget: false },
     {
       tone: 'reserve',
+      showBudget: showFreeFunds,
       icon: showFreeFunds ? 'income' : 'reserve',
       label: showFreeFunds ? 'Свободные' : 'Резерв на аренду',
       value: showFreeFunds ? spendingAmount : money(summary.reserved),
     },
   ] as const
-  const wideFunds = funds.some(({ value }) => value.length > 10)
   const payoutDetails = (
     <Card className={distributed ? 'min-w-0 max-lg:order-1' : 'min-w-0 max-lg:-order-1'}>
       <CardContent className="grid grid-cols-1 gap-2">
@@ -141,7 +143,7 @@ export function Dashboard({ receiptOperationIds, onOpenReceipt, budget, today, m
         </div>
         {checklist.length > 0 && <div>
           {emptyPlan && <p className="text-sm text-muted-foreground">
-            Укажи суммы вручную или задай план в разделе «Настройки» → «{budget.forecast ? 'Платежи и накопления' : 'Ручной план'}».
+            Укажи суммы вручную или задай план в разделе «Настройки»&nbsp;→&nbsp;«{budget.forecast ? 'Платежи и накопления' : 'Ручной план'}».
           </p>}
           <EventList categories={budget.categories} prominent events={checklist} today={dashboardDate} editable={editable} onEvent={onEvent} rentReserve={summary.reserved} />
         </div>}
@@ -154,15 +156,9 @@ export function Dashboard({ receiptOperationIds, onOpenReceipt, budget, today, m
           <EventList categories={budget.categories} events={completed} today={dashboardDate} editable={editable} onEvent={onEvent} />
         </section>}
         <div className="grid grid-cols-1 gap-1">
-          {emptyPlan ? <p>Остаток до распределения · {money(summary.spendable)}</p> : !distributed &&
-            <div className="rounded-2xl bg-savings-surface px-4 py-3 wrap-anywhere">
-              <h3 className="font-medium">На повседневные расходы</h3>
-              {income.operation ? <>
-                <strong className="my-1 block text-2xl tracking-tight tabular-nums">{spendingAmount}</strong>
-                {spendingDetails}
-              </> : <p className="text-xs text-muted-foreground">После записи выплаты</p>}
-            </div>}
-          {!emptyPlan && <AvailableBreakdown summary={summary} />}
+          {emptyPlan
+            ? <p>Остаток до распределения · {money(summary.spendable)}</p>
+            : <AvailableBreakdown summary={summary} />}
           <PayoutReconciliation income={income} actions={actions} distributed={distributed} />
         </div>
       </CardContent>
@@ -194,13 +190,13 @@ export function Dashboard({ receiptOperationIds, onOpenReceipt, budget, today, m
                 {distributed ? spendingAmount : actionTitle}
               </span>
             </CardTitle>
-            {distributed ? <p className="text-sm wrap-anywhere">{spendingDetails}</p> : <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-muted-foreground">
+            {distributed ? <p className="text-sm wrap-anywhere">{spendingPeriod}{dailyBudget}</p> : <p className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-muted-foreground">
               {current.template.amount > 0 ? <>
                 <span>По плану</span>
                 <strong className={`wrap-anywhere text-base tabular-nums ${eventAmountColor(current)}`}>{eventAmount(current)}</strong>
-                <time dateTime={current.date} className="text-xs">{formatDay(current.date)}</time>
+                <time dateTime={current.date} className="whitespace-nowrap">· {formatDay(current.date)}</time>
               </> : 'Укажи сумму вручную'}
-              {current.template.kind === 'rent' && <span className="text-xs tabular-nums">В резерве {money(summary.reserved)}</span>}
+              {current.template.kind === 'rent' && <span className="basis-full tabular-nums">В резерве {money(summary.reserved)}</span>}
             </p>}
           </div>
         </CardHeader>
@@ -215,14 +211,22 @@ export function Dashboard({ receiptOperationIds, onOpenReceipt, budget, today, m
         </CardContent>
       </Card>
 
-      <div className={wideFunds ? 'grid gap-3 sm:grid-cols-2' : 'grid grid-cols-2 gap-3'}>
-        {funds.map(({ tone, icon, label, value }) => <Card key={tone} tone={tone} className="lg:bg-card/80">
-          <CardContent className="flex h-full flex-col p-3 pt-1 sm:pt-2 lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:items-center lg:gap-x-4 lg:p-4">
-            <Illustration name={icon} className="mx-auto size-24 lg:row-span-2 lg:size-16" />
-            <h3 className="mt-auto wrap-anywhere font-semibold">{label}</h3>
-            <strong className="block wrap-anywhere text-[clamp(1.125rem,5.9vw,1.5rem)] tracking-tight tabular-nums">
-              {value}
-            </strong>
+      <div className={showFreeFunds
+        ? 'grid gap-3 sm:grid-cols-[2fr_3fr]'
+        : 'grid gap-3 sm:grid-cols-2'}>
+        {funds.map(({ tone, icon, label, value, showBudget }) => <Card key={tone} tone={tone} className="min-w-0 lg:bg-card/80">
+          <CardContent className="flex h-full items-center gap-3 p-3 sm:p-4">
+            <Illustration name={icon} className="size-16 sm:size-18" />
+            <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-2 wrap-anywhere">
+              <div className="min-w-0">
+                <h3 className="font-medium text-muted-foreground">{label}</h3>
+                <strong className="my-0.5 block text-2xl font-extrabold tracking-tight tabular-nums lg:text-[1.625rem]">
+                  {value}
+                </strong>
+                {showBudget && spendingPeriod}
+              </div>
+              {showBudget && dailyBudget}
+            </div>
           </CardContent>
         </Card>)}
       </div>
@@ -423,11 +427,13 @@ function EventList({ categories, events, today, editable, onEvent, rentReserve, 
       const overdue = !operation && template.kind !== 'savings' && template.amount > 0 && event.date < today
       const difference = operation ? operation.amount - template.amount : 0
       const rent = template.kind === 'rent' && rentReserve !== undefined && template.amount > 0
+      const hideAmount = prominent && !operation && !template.amount
       const coverage = rent ? Math.max(0, Math.min(rentReserve, template.amount)) : 0
       return <li key={`${event.month}-${template.id}`}>
         <Button variant="ghost" disabled={!editable} onClick={() => onEvent(event)}
           className={`grid w-full gap-2 text-left disabled:opacity-100 ${rent
             ? 'grid-cols-[auto_minmax(0,1fr)_auto] rounded-2xl bg-reserve-surface p-3 hover:bg-reserve-surface/75'
+            : hideAmount ? 'grid-cols-[auto_minmax(0,1fr)_auto] px-0 py-2'
             : 'grid-cols-[auto_minmax(0,1fr)_fit-content(42%)_auto] px-0 py-2'} ${separated && !rent ? 'rounded-xl' : ''} ${prominent ? 'text-base font-semibold' : ''}`}>
           <EventIcon kind={template.kind} icon={categories.find(c => c.id === template.categoryId)?.icon}
             inPlan={separated} done={separated && !!operation} />
@@ -442,8 +448,8 @@ function EventList({ categories, events, today, editable, onEvent, rentReserve, 
               {overdue && <StatusBadge tone="error">Просрочено</StatusBadge>}
             </span>
           </span>
-          <span className={`wrap-anywhere tabular-nums ${rent ? 'col-span-full text-xl' : 'text-right'} ${separated ? 'self-start' : ''} ${prominent ? 'font-bold' : 'font-semibold'} ${eventAmountColor(event)}`}>
-            {eventAmount(event)}
+          <span className={hideAmount ? 'sr-only' : `wrap-anywhere tabular-nums ${rent ? 'col-span-full text-xl' : 'text-right'} ${separated ? 'self-start' : ''} ${prominent ? 'font-bold' : 'font-semibold'} ${eventAmountColor(event)}`}>
+            {hideAmount ? 'Сумма не указана' : eventAmount(event)}
             {difference !== 0 && <span className={`block text-xs font-normal ${isExpense(template.kind) && difference > 0 ? 'text-destructive' : 'text-muted-foreground'}`}>
               {signedMoney(difference)} к плану
             </span>}
