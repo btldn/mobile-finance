@@ -146,8 +146,9 @@ export function fixedExpenseTemplate(budget: Budget, categoryId: string) {
 }
 
 function plannedCategoryLimit(budget: Budget, category: Category, month: string) {
-  const fixed = budget.forecast && fixedExpenseTemplate(budget, category.id)
-  return budget.monthlyLimits[month]?.[category.id] ?? (fixed ? fixed.amount : category.limit)
+  const fixed = fixedExpenseTemplate(budget, category.id)
+  const base = fixed && (budget.forecast || fixed.amount > 0) ? fixed.amount : category.limit
+  return budget.monthlyLimits[month]?.[category.id] ?? base
 }
 
 function fixedExpenseCategories(budget: Budget) {
@@ -156,12 +157,12 @@ function fixedExpenseCategories(budget: Budget) {
 
 function expensePlan(budget: Budget, month: string) {
   const fixedCategories = fixedExpenseCategories(budget)
-  const everyday = budget.categories.reduce((sum, category) => fixedCategories.has(category.id)
+  const everyday = budget.categories.reduce((sum, category) => category.id === 'other' || fixedCategories.has(category.id)
     ? sum : sum + plannedCategoryLimit(budget, category, month), 0)
   const rent = budget.templates.find(({ id }) => id === 'rent')!
   const utilities = budget.templates.find(({ id }) => id === 'utilities')!
-  const billPlan = ({ amount, categoryId }: Template) => budget.monthlyLimits[month]?.[categoryId!] ??
-    (budget.forecast || amount > 0 ? amount : budget.categories.find(({ id }) => id === categoryId)?.limit ?? 0)
+  const billPlan = ({ categoryId }: Template) =>
+    plannedCategoryLimit(budget, budget.categories.find(c => c.id === categoryId)!, month)
   return {
     everyday,
     rent: billPlan(rent),
@@ -173,7 +174,7 @@ const firstHalf = (amount: number) => Math.floor(amount / 2)
 
 export function payoutLimitsForMonth(budget: Budget, month: string): [number, number] {
   if (!budget.forecast) return budget.periodLimits
-  const { everyday } = expensePlan(budget, month)
+  const { everyday } = planForMonth(budget, month)
   const first = firstHalf(everyday)
   return [first, everyday - first]
 }
@@ -303,7 +304,7 @@ function compareEvents(first: { date: string; template: Template }, second: { da
   return first.date.localeCompare(second.date) || Number(first.template.kind === 'rent') - Number(second.template.kind === 'rent')
 }
 
-function planForMonth(budget: Budget, month: string) {
+function basePlan(budget: Budget, month: string) {
   const { everyday, rent, utilities } = expensePlan(budget, month)
   const expenses = everyday + rent + utilities
   const movements = { income: 0, savings: 0, reserve: 0 }
@@ -314,6 +315,12 @@ function planForMonth(budget: Budget, month: string) {
   }
   const savings = budget.forecast?.savings ?? movements.savings
   return { income: movements.income, expenses, everyday, savings, reserve: movements.reserve, spare: movements.income - expenses - savings }
+}
+
+function planForMonth(budget: Budget, month: string) {
+  const plan = basePlan(budget, month)
+  const other = Math.max(0, plan.spare)
+  return { ...plan, expenses: plan.expenses + other, everyday: plan.everyday + other, spare: plan.spare - other }
 }
 
 export function monthlyPlan(budget: Budget, month: string) {
@@ -398,7 +405,7 @@ export function budgetHistory(budget: Budget, today: string, planDate = today) {
 }
 
 export function categoryTotals(budget: Budget, category: Category, month: string) {
-  const limit = plannedCategoryLimit(budget, category, month)
+  const limit = category.id === 'other' ? Math.max(0, basePlan(budget, month).spare) : plannedCategoryLimit(budget, category, month)
   const spent = budget.operations.filter((operation) =>
     operation.date.startsWith(month) && operation.categoryId === category.id && isExpense(operation.kind))
     .reduce((total, operation) => total + operation.amount, 0)

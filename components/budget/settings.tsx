@@ -10,7 +10,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Input, controlClass } from '@/components/ui/input'
 import { ResponsiveDialog } from '@/components/ui/responsive-dialog'
 import {
-  fixedExpenseTemplate, formatMonth, isExpense, kindLabels, money, monthlyPlan, parseMoney, workbookWorkdays,
+  categoryTotals, fixedExpenseTemplate, formatMonth, isExpense, kindLabels, money, monthlyPlan, parseMoney, workbookWorkdays,
   type Budget, type Template,
 } from '@/lib/budget'
 import { backupSchema } from '@/lib/validation'
@@ -150,7 +150,7 @@ export function Settings({ receiptOperationIds, section, direction, heading, onO
           break
         case 'limits':
           changes = {
-            categories: budget.categories.map((category) => fixedExpenseTemplate(budget, category.id)
+            categories: budget.categories.map((category) => category.id === 'other' || fixedExpenseTemplate(budget, category.id)
               ? category : { ...category, limit: getMoney(`limit-${category.id}`) }),
           }
           break
@@ -254,7 +254,7 @@ export function Settings({ receiptOperationIds, section, direction, heading, onO
       <CardContent className="flex items-center justify-between gap-2">
         <dl className="grid min-w-0 gap-3 wrap-anywhere tabular-nums">
           <div><dt>Прогноз поступлений за {formatMonth(month)}</dt><dd className="text-3xl font-bold">{money(plan.income)}</dd></div>
-          <div><dt>{plan.spare < 0 ? 'Дефицит по плану' : 'Свободный запас'}</dt>
+          <div><dt>{plan.spare < 0 ? 'Дефицит по плану' : 'После распределения по категориям'}</dt>
             <dd className={plan.spare < 0 ? 'text-lg font-bold text-destructive' : 'text-lg font-bold'}>{money(Math.abs(plan.spare))}</dd></div>
         </dl>
         {money(plan.income).length <= 10 && <Illustration name="income" className="size-20" />}
@@ -336,8 +336,10 @@ export function Settings({ receiptOperationIds, section, direction, heading, onO
         <p className="pb-2 text-muted-foreground">Обычные лимиты действуют каждый месяц. Для отдельного месяца измени лимит во вкладке «Бюджет».</p>
         <div className="divide-y divide-border">
           {categories.map(category => <label key={category.id} className="grid gap-2 py-3 min-[380px]:grid-cols-[1fr_8rem] min-[380px]:items-center">
-            <span className="flex items-center gap-2 wrap-anywhere font-semibold"><CategoryIcon id={category.id} />{category.name}, ₽</span>
-              <MoneyInput name={`limit-${category.id}`} amount={category.limit} disabled={!editable} />
+            <span className="flex items-center gap-2 wrap-anywhere font-semibold"><CategoryIcon id={category.id} />{category.name}{category.id !== 'other' && ', ₽'}</span>
+              {category.id === 'other'
+                ? <span className="text-sm text-muted-foreground">Автоматически за {formatMonth(month)} · {money(categoryTotals(budget, category, month).limit)}</span>
+                : <MoneyInput name={`limit-${category.id}`} amount={category.limit} disabled={!editable} />}
           </label>)}
         </div>
       </CardContent></Card>}

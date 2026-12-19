@@ -41,8 +41,8 @@ export function Categories({ budget, month, setMonth, today, planDate, editable,
       const name = String(form.get('name')).trim()
       if (!name) throw new Error('Введи название категории.')
       const current = selected === 'new' ? undefined : selected
-      const limit = current && fixed ? current.limit : parseMoney(String(form.get('defaultLimit')))
-      const monthOverride = String(form.get('monthlyLimit')).trim()
+      const limit = current && (fixed || automatic) ? current.limit : parseMoney(String(form.get('defaultLimit')))
+      const monthOverride = String(form.get('monthlyLimit') ?? '').trim()
       const category = { id: current?.id ?? createId(), name, limit }
       const monthLimits = { ...budget.monthlyLimits[month] }
       if (monthOverride) monthLimits[category.id] = parseMoney(monthOverride)
@@ -59,7 +59,9 @@ export function Categories({ budget, month, setMonth, today, planDate, editable,
   }
 
   const category = selected && selected !== 'new' ? selected : null
-  const fixed = category && budget.forecast ? fixedExpenseTemplate(budget, category.id) : undefined
+  const automatic = category?.id === 'other'
+  const template = category && fixedExpenseTemplate(budget, category.id)
+  const fixed = template && (budget.forecast || template.amount > 0) ? template : undefined
   const override = category ? budget.monthlyLimits[month]?.[category.id] : undefined
   const close = () => { setSelected(null); setError('') }
 
@@ -103,6 +105,7 @@ export function Categories({ budget, month, setMonth, today, planDate, editable,
             <Progress value={totals.spent} max={totals.limit} aria-label="Использованный лимит по всем категориям"
               aria-valuetext={`${money(totals.spent)} из ${money(totals.limit)}`} />
           </div>
+          {comparison.plan.spare < 0 && <p className="pt-3 text-sm font-medium text-destructive">Дефицит по плану · {money(-comparison.plan.spare)}</p>}
           <ul className="divide-y divide-border">
             {rows.map(({ category, total }) => <CategoryRow key={category.id} category={category} total={total}
               editable={editable && !selected} onEdit={() => { setError(''); setSelected(category) }} />)}
@@ -113,7 +116,8 @@ export function Categories({ budget, month, setMonth, today, planDate, editable,
         {selected &&
           <form key={category?.id ?? 'new'} onSubmit={submit} className="grid gap-4">
             <Field label="Название"><Input name="name" defaultValue={category?.name} maxLength={80} required disabled={!editable} /></Field>
-            <div className="grid gap-4 sm:grid-cols-2">
+            {automatic ? <p className="text-sm text-muted-foreground">Лимит за {formatMonth(month)} · {money(categoryTotals(budget, category, month).limit)}. Сюда автоматически попадает остаток планового дохода после накоплений, платежей и остальных лимитов.</p>
+              : <div className="grid gap-4 sm:grid-cols-2">
               {fixed ? <p className="self-center text-sm text-muted-foreground">Обычный лимит задан в «Платежи и накопления» · <strong>{money(fixed.amount)}</strong></p>
                 : <Field label="Обычный лимит, ₽"><MoneyInput name="defaultLimit" amount={category?.limit} disabled={!editable} /></Field>}
               <Field label={`Лимит на ${formatMonth(month)}, ₽`}>
@@ -121,6 +125,7 @@ export function Categories({ budget, month, setMonth, today, planDate, editable,
                   defaultValue={override === undefined ? '' : String(override / 100).replace('.', ',')} placeholder="Как обычный лимит" />
               </Field>
             </div>
+            }
             {error && <Notice error>{error}</Notice>}
             <div className="grid gap-2 sm:flex sm:justify-end">
               <Button type="submit" disabled={!editable}>Сохранить</Button>

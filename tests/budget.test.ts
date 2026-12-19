@@ -181,7 +181,7 @@ test('automatic pay uses the earning month and tracks early salary in the calend
   assert.equal(event('2026-12', 'advance').date, '2026-12-18')
   assert.equal(event('2027-01', 'salary').date, '2026-12-31')
   assert.equal(event('2027-01', 'reserve-first').date, '2026-12-31')
-  assert.deepEqual(payoutPeriod(budget, '2026-12-31'), { start: '2026-12-31', end: '2027-01-20', limit: 50 })
+  assert.deepEqual(payoutPeriod(budget, '2026-12-31'), { start: '2026-12-31', end: '2027-01-20', limit: 145_000 })
   assert.equal(monthlyPlan(budget, '2027-01')?.income, 290_000)
   assert.equal(monthlyPlan(budget, '2026-12')?.income, 957_002 + event('2026-12', 'salary').template.amount)
 })
@@ -257,7 +257,21 @@ test('monthly comparison includes manual bills once and respects category overri
   budget.categories.find(({ id }) => id === 'utilities')!.limit = 2_000
   budget.monthlyLimits['2027-04'] = { housing: 21_000, food: 10_000 }
   assert.deepEqual(monthlyComparison(budget, '2027-04', '2027-04-30').plan,
-    { income: 60_000, expenses: 33_000, everyday: 10_000, savings: 5_000, reserve: 0, spare: 22_000 })
+    { income: 60_000, expenses: 55_000, everyday: 32_000, savings: 5_000, reserve: 0, spare: 0 })
+})
+
+test('other takes the monthly remainder, ignoring legacy limits and actual spending', () => {
+  const b = structuredClone(initialBudget)
+  const other = b.categories.find(c => c.id === 'other')!
+  other.limit = 200
+  b.templates[0].amount = 10001
+  b.templates[2].amount = 2000
+  b.templates[7].amount = 3000
+  b.monthlyLimits = { '2027-04': { food: 2000, other: 999 }, '2027-05': { food: 6000 } }
+  b.operations.push({ id: 'one', kind: 'expense', categoryId: 'other', date: '2027-04-01', note: '', amount: 100 })
+  assert.deepEqual(categoryTotals(b, other, '2027-04'), { limit: 3001, spent: 100, remaining: 2901 })
+  assert.equal(categoryTotals(b, other, '2027-05').limit, 0)
+  assert.equal(monthlyComparison(b, '2027-05', '2027-05-01').plan.spare, -999)
 })
 
 test('budget history includes Excel, current, operation and override months with consistent totals', () => {
@@ -275,6 +289,6 @@ test('budget history includes Excel, current, operation and override months with
   assert.deepEqual(reports.map(({ month }) => month),
     ['2027-07', '2027-06', '2027-05', '2027-04', '2027-03', '2027-02', '2027-01', '2026-12', '2026-10'])
   for (const { month, ...report } of reports) assert.deepEqual(report, monthlyComparison(budget, month, today))
-  assert.deepEqual(totals.plan, { income: 9000, expenses: 600, everyday: 600, savings: 0, reserve: 0, spare: 8400 })
+  assert.deepEqual(totals.plan, { income: 9000, expenses: 9000, everyday: 9000, savings: 0, reserve: 0, spare: 0 })
   assert.deepEqual(totals.actual, { income: 750, expenses: 500, everyday: 0, savings: 0, reserve: 0, spare: 250 })
 })
