@@ -2,6 +2,7 @@
 
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { parseReceiptQr } from '@/lib/receipts'
+import type { ScanRequest } from '@/lib/receipt-qr'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
@@ -19,7 +20,61 @@ type CameraCapabilities = {
   focusMode?: string[]
 }
 
+// One pending frame per session. A slow decoder never builds a video queue.
+function createDecoder() {
+  let worker: Worker | undefined
+  let pending: ((text: string | null) => void) | undefined
+  let fallback = false
+  let stopped = false
+  function close() {
+    worker?.terminate()
+    worker = undefined
+    pending?.(null)
+  }
+  return {
+    stop() {
+      stopped = true
+      close()
+    },
+    async read(canvas: HTMLCanvasElement, context: CanvasRenderingContext2D, recover: boolean) {
+      if (!fallback) {
+        try {
+          const decoder = worker ??= new Worker(new URL('../../lib/receipt-qr.worker.ts', import.meta.url))
+          const frame = context.getImageData(0, 0, canvas.width, canvas.height)
+          const result = await new Promise<string | null>((resolve) => {
+            const timeout = window.setTimeout(close, 8000)
+            pending = text => {
+              window.clearTimeout(timeout)
+              pending = undefined
+              resolve(text)
+            }
+            decoder.onmessage = event => pending?.(event.data)
+            decoder.onerror = decoder.onmessageerror = close
+            decoder.postMessage({ frame, recover } satisfies ScanRequest, [frame.data.buffer])
+          })
+          if (result !== null) return result
+        } catch {
+          // Use the previous reader when workers or WebAssembly are unavailable.
+        }
+        close()
+        if (stopped) return ''
+        fallback = true
+      }
+      const { BrowserQRCodeReader } = await import('@zxing/browser')
+      try {
+        return new BrowserQRCodeReader().decodeFromCanvas(canvas).getText().trim()
+      } catch (error) {
+        const kind = (error as { getKind?: () => string }).getKind?.()
+        if (kind && ['NotFoundException', 'ChecksumException', 'FormatException'].includes(kind)) return ''
+        throw error
+      }
+    },
+  }
+}
+
 export function ReceiptScanner({ onRead, busy }: { onRead: (value: string) => void; busy: boolean }) {
+  const photo = useRef<ReturnType<typeof createDecoder> | null>(null)
+  useEffect(() => () => { photo.current?.stop(); photo.current = null }, [])
   const video = useRef<HTMLVideoElement>(null)
   const [camera, setCamera] = useState(false)
   const [deviceId, setDeviceId] = useState('')
@@ -69,8 +124,10 @@ export function ReceiptScanner({ onRead, busy }: { onRead: (value: string) => vo
     let stream: MediaStream | undefined
     let timer: number | undefined
     const target = video.current
+    const decoder = createDecoder()
     function stop() {
       cancelled = true
+      decoder.stop()
       window.clearTimeout(timer)
       stream?.getTracks().forEach((track) => track.stop())
       target.srcObject = null
@@ -83,8 +140,6 @@ export function ReceiptScanner({ onRead, busy }: { onRead: (value: string) => vo
     }
     async function start() {
       try {
-        const { BrowserQRCodeReader } = await import('@zxing/browser')
-        if (cancelled) return
         stream = await navigator.mediaDevices.getUserMedia({
           video: {
             ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: 'environment' } }),
@@ -109,29 +164,27 @@ export function ReceiptScanner({ onRead, busy }: { onRead: (value: string) => vo
         void navigator.mediaDevices.enumerateDevices?.().then(list => {
           if (!cancelled) setDevices(list.filter(d => d.kind === 'videoinput' && d.deviceId))
         }).catch(() => {})
-        const reader = new BrowserQRCodeReader()
         const canvas = document.createElement('canvas')
         const context = canvas.getContext('2d', { willReadFrequently: true })
         if (!context) return fail('Не удалось обработать видео. Попробуй выбрать фото.')
         const started = Date.now()
         let frame = 0
-        const scan = () => {
+        const scan = async () => {
           if (cancelled) return
           const { videoWidth: width, videoHeight: height } = target
           if (target.readyState >= 2 && width && height) {
             // Alternate the visible square and a tighter crop for small receipt codes.
             const side = Math.min(width, height) * (frame++ % 2 ? 0.65 : 1)
-            const size = Math.min(800, Math.round(side))
+            const recover = frame % 4 === 3
+            const size = Math.min(recover ? 1280 : 800, Math.round(side))
             if (canvas.width !== size || canvas.height !== size) canvas.width = canvas.height = size
             let value = ''
             try {
               context.drawImage(target, (width - side) / 2, (height - side) / 2, side, side, 0, 0, size, size)
-              value = reader.decodeFromCanvas(canvas).getText().trim()
-            } catch (error) {
-              const kind = (error as { getKind?: () => string })?.getKind?.()
-              if (!kind || !['NotFoundException', 'ChecksumException', 'FormatException'].includes(kind)) {
-                return fail('Не удалось прочитать видео. Открой камеру снова.')
-              }
+              value = await decoder.read(canvas, context, recover)
+              if (cancelled) return
+            } catch {
+              return fail('Не удалось прочитать видео. Открой камеру снова.')
             }
             if (value && parseReceiptQr(value)) {
               stop()
@@ -160,13 +213,31 @@ export function ReceiptScanner({ onRead, busy }: { onRead: (value: string) => vo
     setDecoding(true)
     setError('')
     const url = URL.createObjectURL(file)
+    const decoder = createDecoder()
+    photo.current = decoder
+    setQr('')
     try {
-      const { BrowserQRCodeReader } = await import('@zxing/browser')
-      const result = await new BrowserQRCodeReader().decodeFromImageUrl(url)
-      setQr(result.getText())
+      const image = new Image()
+      image.src = url
+      await image.decode()
+      if (photo.current !== decoder) return
+      const scale = Math.min(1, 2560 / Math.max(image.naturalWidth, image.naturalHeight))
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.round(image.naturalWidth * scale)
+      canvas.height = Math.round(image.naturalHeight * scale)
+      const context = canvas.getContext('2d')
+      if (!context) throw new Error()
+      context.drawImage(image, 0, 0, canvas.width, canvas.height)
+      const value = await decoder.read(canvas, context, true)
+      if (photo.current !== decoder) return
+      if (!value) throw new Error()
+      if (!parseReceiptQr(value)) setError('Это не QR-код чека.')
+      else setQr(value)
     } catch {
       setError('QR-код не прочитан. Попробуй более чёткое фото или вставь строку QR.')
     } finally {
+      decoder.stop()
+      photo.current = null
       URL.revokeObjectURL(url)
       setDecoding(false)
     }
@@ -232,11 +303,12 @@ export function ReceiptScanner({ onRead, busy }: { onRead: (value: string) => vo
     <label className="grid gap-1 text-sm font-medium">Фото или скриншот QR
       <Input type="file" accept="image/*" disabled={busy || decoding} onChange={(event) => {
         const file = event.target.files?.[0]
+        event.target.value = ''
         if (file) void decode(file)
       }} />
     </label>
     <label className="grid gap-1 text-sm font-medium">Строка QR-кода
-      <Input value={qr} onChange={(event) => setQr(event.target.value)} maxLength={512} autoComplete="off" />
+      <Input disabled={decoding} value={qr} onChange={(event) => setQr(event.target.value)} maxLength={512} autoComplete="off" />
     </label>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     <Button type="submit" disabled={busy || decoding || !qr.trim()}>{busy ? 'Получаем чек…' : decoding ? 'Читаем QR…' : 'Получить чек'}</Button>
