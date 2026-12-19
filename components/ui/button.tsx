@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { LoaderCircle } from 'lucide-react'
 import { Slot } from '@radix-ui/react-slot'
 import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from '@/lib/utils'
@@ -21,9 +22,12 @@ export const buttonVariants = cva(
   },
 )
 
-export function Button({ className, variant, size, asChild, type, ...props }: React.ComponentProps<'button'> &
-  VariantProps<typeof buttonVariants> & { asChild?: boolean }) {
+export function Button({ className, variant, size, asChild, type, loading, children, ...props }: React.ComponentProps<'button'> &
+  VariantProps<typeof buttonVariants> & { asChild?: boolean; loading?: boolean }) {
   const Component = asChild ? Slot : 'button'
   return <Component data-slot="button" className={cn(buttonVariants({ variant, size }), className)}
-    type={asChild ? undefined : (type ?? 'button')} {...props} />
+    type={asChild ? undefined : (type ?? 'button')} {...props}
+    disabled={loading || props.disabled} aria-busy={loading || undefined}>
+    {loading && !asChild ? <><span className="loading-delay"><LoaderCircle aria-hidden className="motion-safe:animate-spin" /></span>{children}</> : children}
+  </Component>
 }

@@ -345,7 +345,7 @@ export function ReceiptScanner({ onRead, busy }: { onRead: (value: string) => vo
       <Input disabled={decoding} value={qr} onChange={(event) => setQr(event.target.value)} maxLength={512} autoComplete="off" />
     </label>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    <Button type="submit" disabled={busy || decoding || !qr.trim()}>{busy ? 'Получаем чек…' : decoding ? 'Читаем QR…' : 'Получить чек'}</Button>
+    <Button type="submit" loading={busy || decoding} disabled={!qr.trim()}>{busy ? 'Получаем чек…' : decoding ? 'Читаем QR…' : 'Получить чек'}</Button>
   </form>
 }
 

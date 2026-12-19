@@ -47,14 +47,18 @@ export function Dashboard({ receiptOperationIds, onOpenReceipt, budget, today, m
   onEvent: (event: Event) => void
 }) {
   const [selectedDashboardMonth, setDashboardMonth] = useState<string>()
+  const [savingPayout, setSavingPayout] = useState<string>()
   const [savingsError, setSavingsError] = useState('')
   async function changeSavings(payout: Event, skip: boolean) {
     if (!editable || !payout.operation) return
+    setSavingPayout(payout.operation.id)
     setSavingsError('')
     try {
       await onSave(setSavingsSkipped(budget, payout.operation.id, skip))
     } catch (error) {
       setSavingsError(error instanceof Error ? error.message : 'Не удалось сохранить решение по накоплениям.')
+    } finally {
+      setSavingPayout(undefined)
     }
   }
 
@@ -65,7 +69,7 @@ export function Dashboard({ receiptOperationIds, onOpenReceipt, budget, today, m
       : 'flex flex-wrap items-center justify-between gap-x-2 text-sm'}>
       <span>Накопления пропущены</span>
       <Button variant="ghost" className={inPlan ? 'px-0 text-[13px] underline underline-offset-4' : undefined}
-        disabled={!editable} onClick={() => changeSavings(payout, false)}>Отменить пропуск</Button>
+        loading={savingPayout === payout.operation.id} disabled={!editable} onClick={() => changeSavings(payout, false)}>Отменить пропуск</Button>
     </div>
   }
   const [selectedPayoutMonth, setPayoutMonth] = useState<string>()
@@ -206,7 +210,7 @@ export function Dashboard({ receiptOperationIds, onOpenReceipt, budget, today, m
             {distributed ? <><Plus aria-hidden /> Записать расход</> : actionLabel}
           </Button>
           {allocating && current.template.kind === 'savings' && <Button variant="ghost" disabled={!editable}
-            onClick={() => changeSavings(income, true)}>Пропустить в этот раз</Button>}
+            loading={!!savingPayout && savingPayout === income.operation?.id} onClick={() => changeSavings(income, true)}>Пропустить в этот раз</Button>}
           {savingsError && <p role="alert" className="text-sm text-destructive">{savingsError}</p>}
         </CardContent>
       </Card>

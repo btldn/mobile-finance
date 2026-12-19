@@ -13,6 +13,7 @@ import { api, ApiError, cachedSnapshot, createId, readLocal, signoutKey, snapsho
 import { Categories } from './categories'
 import { takeReceiptLink, type ReceiptLink } from '@/lib/receipt-qr-link'
 import { Field, Notice } from './controls'
+import { DashboardSkeleton } from './loading'
 import { Dashboard, eventAsOperation } from './dashboard'
 import { Food, foodCacheKey } from './food'
 import { BottomNav, Sidebar, ScreenHeading, sectionKeys, sections, type ScreenDirection, type Section } from './navigation'
@@ -34,6 +35,7 @@ export function BudgetApp() {
   const [selectedMonth, setMonth] = useState('')
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
   const [mode, setMode] = useState<'loading' | 'locked' | 'ready' | 'offline'>('loading')
+  const [refreshing, setRefreshing] = useState(false)
   const [busy, setBusy] = useState(false)
   const [operation, setOperation] = useState<Operation | null>(null)
   const [receiptOperationId, setReceiptOperationId] = useState<string>()
@@ -131,6 +133,11 @@ export function BudgetApp() {
       document.removeEventListener('visibilitychange', onForeground)
     }
   }, [clearLocalBudget, load])
+
+  async function refresh() {
+    setRefreshing(true)
+    try { await load() } finally { setRefreshing(false) }
+  }
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -319,14 +326,12 @@ export function BudgetApp() {
     {budget && today && month && <Sidebar active={section} onChange={goTo} />}
     <main className={`app-main app-width px-4 sm:px-6 ${section === 'home' ? 'app-home' : ''}`}
       onTouchStart={startSwipe} onTouchMove={trackSwipe} onTouchEnd={endSwipe} onTouchCancel={cancelSwipe}>
-      {!budget || !today || !month ? <div className="mx-auto mt-6 grid max-w-sm gap-4 sm:mt-20">
-        {mode === 'loading' ? <Card className="grid justify-items-center gap-3 p-6" role="status">
-          <Illustration name="purse" className="size-24 motion-safe:animate-pulse" />Загружаем бюджет…
-        </Card> : mode === 'offline' ? <Card>
+      {mode === 'loading' ? <DashboardSkeleton /> : !budget || !today || !month ? <div className="loaded mx-auto mt-6 grid max-w-sm gap-4 sm:mt-20">
+        {mode === 'offline' ? <Card>
           <CardHeader><WifiOff className="mb-2 size-8 text-muted-foreground" aria-hidden /><CardTitle>Бюджет недоступен</CardTitle></CardHeader>
           <CardContent className="grid gap-4">
             <p className="text-sm text-muted-foreground">Подключись к интернету, чтобы открыть бюджет на этом устройстве.</p>
-            <Button onClick={() => { void load() }}><RefreshCw /> Повторить</Button>
+            <Button loading={refreshing} onClick={refresh}>{!refreshing && <RefreshCw />} Повторить</Button>
           </CardContent>
         </Card> : <Card>
           <CardHeader>
@@ -337,7 +342,7 @@ export function BudgetApp() {
             <form className="grid gap-4" onSubmit={signIn}>
               <Field label="Пароль"><Input type="password" name="password" autoComplete="current-password" required maxLength={200} disabled={busy} /></Field>
               {error && <Notice error>{error}</Notice>}
-              <Button type="submit" disabled={busy}>{busy ? 'Подождите…' : 'Войти'}</Button>
+              <Button type="submit" loading={busy}>{busy ? 'Подождите…' : 'Войти'}</Button>
             </form>
           </CardContent>
         </Card>}
@@ -350,7 +355,7 @@ export function BudgetApp() {
         {mode === 'offline' && <div className="mb-4 flex flex-wrap items-center gap-2 rounded-3xl bg-card p-3">
           <WifiOff aria-hidden className="ml-1 size-5" />
           <Notice>Только просмотр · Данные от {dateTime.format(new Date(snapshot.updatedAt))}</Notice>
-          <Button variant="outline" onClick={() => { void load() }}><RefreshCw /> Обновить</Button>
+          <Button variant="outline" loading={refreshing} onClick={refresh}>{!refreshing && <RefreshCw />} Обновить</Button>
         </div>}
         {section === 'settings' ?
           <Settings receiptOperationIds={snapshot.receiptOperationIds} section={settingsPage ?? null} direction={direction} heading={heading}
@@ -360,7 +365,7 @@ export function BudgetApp() {
               await writeBudget('/api/receipts?restore=1', 'POST', data)
               writeLocal(foodCacheKey, null)
             }} onLogout={() => { void signOut() }} /> :
-          <div key={section} data-screen-direction={direction}>
+          <div key={section} className={direction ? undefined : 'loaded'} data-screen-direction={direction}>
             {section === 'home' && <Dashboard receiptOperationIds={snapshot.receiptOperationIds} onOpenReceipt={edit} budget={budget} today={planDate} month={month} setMonth={setMonth} onSave={save}
               onAll={() => goTo('operations')} editable={editable} onAdd={add} onEvent={(event) => edit(eventAsOperation(event, today))} />}
             {section === 'operations' && <Operations today={today} onAdd={add} budget={budget} month={month} setMonth={setMonth}

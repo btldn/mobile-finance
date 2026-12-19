@@ -264,7 +264,7 @@ export function Settings({ receiptOperationIds, section, direction, heading, onO
     {section === 'calendar' && <Card className="px-4 py-1">
       <Disclosure title="Рабочие дни для прогноза"><WorkdaysTable /></Disclosure>
     </Card>}
-    {section === 'statement' ? <StatementImport receiptOperationIds={receiptOperationIds} budget={budget} revision={revision} disabled={!editable || busy} onSave={onSave} />
+    {section === 'statement' ? <StatementImport saving={busy} receiptOperationIds={receiptOperationIds} budget={budget} revision={revision} disabled={!editable || busy} onSave={onSave} />
     : requiresForecast ? <Card><CardContent className="grid gap-4">
           <p className="text-sm text-muted-foreground">Включи автоматический расчёт в разделе «Доход и остаток», чтобы редактировать эти параметры.</p>
           <div><Button variant="outline" onClick={() => onOpen('income')}>Открыть «Доход и остаток»</Button></div>
@@ -284,7 +284,7 @@ export function Settings({ receiptOperationIds, section, direction, heading, onO
               <StatusBadge tone="warning">Замена бюджета · операций в копии — {pending.budget.operations.length}</StatusBadge>
               {error && <Notice error>{error}</Notice>}
               <div className="grid sm:flex sm:justify-end gap-2">
-                <Button variant="destructive-solid" disabled={!editable} onClick={restore}>Заменить бюджет</Button>
+                <Button variant="destructive-solid" loading={busy} disabled={!editable} onClick={restore}>Заменить бюджет</Button>
                 <Button variant="outline" onClick={cancelRestore} disabled={busy}>Отмена</Button>
               </div>
             </div>}
@@ -386,7 +386,7 @@ export function Settings({ receiptOperationIds, section, direction, heading, onO
             </Field>)}
       </CardContent></Card>}
       {error && <Notice error>{error}</Notice>}
-      <Button type="submit" className="sm:justify-self-start" disabled={!editable}>Сохранить настройки</Button>
+      <Button type="submit" className="sm:justify-self-start" loading={busy} disabled={!editable}>Сохранить настройки</Button>
     </form>}
   </div>
 }
@@ -404,9 +404,9 @@ function rememberedMatches() {
   return new Set((readLocal(matchesKey) ?? '').split(',').filter(key => /^[a-f0-9]{32}$/.test(key)))
 }
 
-function StatementImport({ receiptOperationIds, budget, revision, disabled, onSave }: {
+function StatementImport({ saving, receiptOperationIds, budget, revision, disabled, onSave }: {
   receiptOperationIds?: string[]
-  budget: Budget; revision: number; disabled: boolean; onSave: (budget: Budget) => Promise<void>
+  budget: Budget; revision: number; disabled: boolean; saving: boolean; onSave: (budget: Budget) => Promise<void>
 }) {
   const file = useRef<HTMLInputElement>(null)
   const [loading, setLoading] = useState(false)
@@ -476,7 +476,7 @@ function StatementImport({ receiptOperationIds, budget, revision, disabled, onSa
       ], null, 2)}</pre>
     </Disclosure>
     <input ref={file} type="file" hidden accept=".pdf,.json,application/pdf,application/json" onChange={openFile} />
-    <Button disabled={disabled || loading} onClick={() => file.current?.click()}><Upload />
+    <Button disabled={disabled} loading={loading} onClick={() => file.current?.click()}>{!loading && <Upload />}
       {loading ? 'Читаю файл…' : 'Выбрать файл'}</Button>
     {error && <Notice error>{error}</Notice>}
   </CardContent></Card>
@@ -561,7 +561,7 @@ function StatementImport({ receiptOperationIds, budget, revision, disabled, onSa
         </div>)}
     </Card>
     {(warning || error) && <Notice error>{warning || error}</Notice>}
-    <Button disabled={disabled || !!warning || (!selected.length && !matched.length)} onClick={save}>
+    <Button loading={saving} disabled={disabled || !!warning || (!selected.length && !matched.length)} onClick={save}>
       {selected.length ? 'Добавить операции (' + selected.length + ')' : 'Сохранить совпадения'}
     </Button>
     <Button variant="outline" disabled={loading} onClick={() => { setBatch(undefined); setError('') }}>Отменить импорт</Button>

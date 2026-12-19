@@ -3,6 +3,7 @@
 import { useEffect, useEffectEvent, useState } from 'react'
 import type { ReceiptLink } from '@/lib/receipt-qr-link'
 import { ScanLine } from 'lucide-react'
+import { ReceiptSkeleton } from './loading'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -226,15 +227,15 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
       <Button variant="outline" disabled={!canWrite} onClick={beginScan}><ScanLine /> Сканировать чек</Button>
       <Button variant="outline" disabled={!canWrite} onClick={() => { setError(''); setManage(true) }}>Типы продуктов</Button>
     </div>
-    {loadError && <p role="alert" className="text-destructive">{loadError} <Button variant="outline" onClick={() => setRetry((value) => value + 1)}>Повторить</Button></p>}
+    {loadError && <p role="alert" className="text-destructive">{loadError} <Button variant="outline" onClick={() => { setLoadError(''); setRetry((value) => value + 1) }}>Повторить</Button></p>}
     {receiptLink?.qr === null && <p role="alert" className="text-destructive">
       В ссылке нет корректного QR-кода чека. Отсканируй чек ещё раз.
       <Button variant="outline" onClick={onLinkHandled}>Закрыть</Button>
     </p>}
     {receiptLink?.qr && !online && <p role="status">Чек загрузится при подключении к интернету. Оставь раздел открытым.</p>}
-    {!monthData && !loadError && <p role="status">{online ? 'Загружаем чеки…' : 'За этот месяц нет сохранённой офлайн-копии.'}</p>}
+    {!monthData && !loadError && (online ? <ReceiptSkeleton view={view} /> : <p role="status">За этот месяц нет сохранённой офлайн-копии.</p>)}
     {catalog && view === 'summary' && <>
-      <Card className="gap-1 p-4">
+      <Card className="loaded gap-1 p-4">
         <h2 className="font-semibold">Продукты по чекам</h2>
         <p className="text-3xl font-bold tabular-nums">{money(foodTotal)}</p>
         {previousTotal !== undefined && <p className="text-muted-foreground">К прошлому месяцу {foodTotal > previousTotal ? '+' : ''}{money(foodTotal - previousTotal)}</p>}
@@ -243,7 +244,7 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
       </Card>
       {totals.size === 0 && <p className="text-muted-foreground">В этом месяце пока нет продуктов с назначенным типом.</p>}
       {[...totals].sort((a, b) => b[1] - a[1] || nameOf(a[0], catalog).localeCompare(nameOf(b[0], catalog), 'ru')).map(([type, sum]) =>
-        <Card key={type} className="px-4 py-2">
+        <Card key={type} className="loaded px-4 py-2">
           <Disclosure animated title={<span className="flex min-w-0 flex-1 items-center gap-3 py-1">
             <CategoryIcon id={type} variant="food" />
             <span className="grid min-w-0 gap-0.5">
@@ -262,7 +263,7 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
       <Input aria-label="Поиск по чекам за месяц" placeholder="Товар или магазин" value={query} onChange={(event) => setQuery(event.target.value)} />
       {entries.filter(({ receipt }) => !historyQuery || productKey(receipt.store).includes(historyQuery) ||
         receipt.items.some(({ name }) => productKey(name).includes(historyQuery))).map(({ receipt, types }) =>
-        <Card key={receipt.id} className="p-0">
+        <Card key={receipt.id} className="loaded p-0">
           <Button variant="ghost" className="h-auto min-h-16 w-full justify-between px-4 py-2 text-left whitespace-normal"
             onClick={() => { onClearOperation(); setDetail(receipt.id); setError('') }}>
             <span>{receipt.store}<br /><span className="text-muted-foreground"><ReceiptDate date={receipt.date} /> · {receipt.items.length} поз.{types.includes(REVIEW) ? ' · Требует проверки' : ''}</span></span>
@@ -295,7 +296,7 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
           </NativeSelect>
         </label>}
         {!matchingOperations.length && !validChoice && <p role="alert">Расход изменился. Запроси чек ещё раз.</p>}
-        <Button disabled={!canWrite || !validChoice} onClick={() => void run(async () => {
+        <Button loading={busy} disabled={!canWrite || !validChoice} onClick={() => void run(async () => {
           await onWrite({ action: 'save', ...preview, types: picked, operationId: operationId || undefined })
           setScan(false)
           setMonth(preview.receipt.date.slice(0, 7))
@@ -329,7 +330,7 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
         {editing ? <>
           <label className="flex items-center gap-2"><input type="checkbox" checked={applyHistory}
             onChange={(event) => setApplyHistory(event.target.checked)} /> Применить ко всей истории</label>
-          <Button disabled={!canWrite} onClick={() => void run(async () => {
+          <Button loading={busy} disabled={!canWrite} onClick={() => void run(async () => {
             await onWrite({ action: 'edit', id: selected.receipt.id, types: picked, applyHistory })
             setEditing(false)
           })}>Сохранить типы</Button>
@@ -355,7 +356,7 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
     <ResponsiveDialog open={Boolean(product)} onClose={() => setProduct(undefined)} title={product?.name ?? 'История цен'}>
       {product && <div className="divide-y divide-border">
         {priceError && <p role="alert">{priceError}</p>}
-        {online && !priceHistory && !priceError && <p role="status">Загружаем историю цен…</p>}
+        {online && !priceHistory && !priceError && <ReceiptSkeleton view="prices" />}
         {(priceHistory ?? Object.values(months).flatMap(({ entries }) => rows(entries)))
           .filter((item) => productKey(item.name) === productKey(product.name) &&
             isWeightedItem(item) === isWeightedItem(product))

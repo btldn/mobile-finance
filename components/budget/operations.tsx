@@ -352,7 +352,7 @@ export function OperationForm({ budget, operation, exists, editable, busy, today
       </div>
       {step === 2 && !confirmDelete && error && <FieldError>{error}</FieldError>}
       <div className="grid gap-2 sm:flex sm:justify-end">
-        <Button type="submit" disabled={!editable}>{step === 1 ? 'Далее' : 'Сохранить'}</Button>
+        <Button type="submit" loading={busy && !confirmDelete} disabled={!editable}>{step === 1 ? 'Далее' : 'Сохранить'}</Button>
         {step === 1
           ? <Button variant="outline" onClick={onCancel}>Отмена</Button>
           : <Button variant="outline" onClick={() => goToStep(1)}>Назад</Button>}
@@ -373,7 +373,7 @@ export function OperationForm({ budget, operation, exists, editable, busy, today
       <AlertDialogFooter>
         <AlertDialogCancel asChild><Button variant="outline" disabled={busy}>Отмена</Button></AlertDialogCancel>
         <Button variant="destructive-solid"
-          onClick={remove} disabled={!editable}>Удалить операцию</Button>
+          loading={busy && confirmDelete} onClick={remove} disabled={!editable}>Удалить операцию</Button>
       </AlertDialogFooter>
     </AlertDialogContent>}
   </AlertDialog>
