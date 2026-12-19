@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useEffectEvent, useState } from 'react'
+import type { ReceiptLink } from '@/lib/receipt-qr-link'
 import { ScanLine } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -75,7 +76,8 @@ function ItemLine({ item, onOpen }: { item: ProductRow; onOpen?: () => void }) {
   </div>
 }
 
-export function Food({ budget, revision, month, setMonth, online, editable, onWrite, openOperationId, onClearOperation }: {
+export function Food({ budget, revision, month, setMonth, online, editable, onWrite, openOperationId, onClearOperation, receiptLink, onLinkHandled }: {
+  receiptLink?: ReceiptLink; onLinkHandled: () => void
   budget: Budget; revision: number; month: string; setMonth: (month: string) => void; online: boolean; editable: boolean
   onWrite: (action: Record<string, unknown>) => Promise<Snapshot>; openOperationId?: string; onClearOperation: () => void
 }) {
@@ -198,6 +200,16 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
   }
 
   const matchingOperations = preview ? receiptMatches(budget.operations, linked, preview.receipt) : []
+  const openLink = useEffectEvent((qr: string) => {
+    onLinkHandled()
+    beginScan()
+    void lookup(qr)
+  })
+
+  useEffect(() => {
+    if (!receiptLink?.qr || !canWrite || loaded !== month || scan || selected || product || manage) return
+    openLink(receiptLink.qr)
+  }, [receiptLink, canWrite, loaded, month, scan, selected, product, manage])
   const validChoice = operationId === '' || matchingOperations.some(op => op.id === operationId)
 
   function assignType(receipt: Receipt, index: number, type: string) {
@@ -215,6 +227,11 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
       <Button variant="outline" disabled={!canWrite} onClick={() => { setError(''); setManage(true) }}>Типы продуктов</Button>
     </div>
     {loadError && <p role="alert" className="text-destructive">{loadError} <Button variant="outline" onClick={() => setRetry((value) => value + 1)}>Повторить</Button></p>}
+    {receiptLink?.qr === null && <p role="alert" className="text-destructive">
+      В ссылке нет корректного QR-кода чека. Отсканируй чек ещё раз.
+      <Button variant="outline" onClick={onLinkHandled}>Закрыть</Button>
+    </p>}
+    {receiptLink?.qr && !online && <p role="status">Чек загрузится при подключении к интернету. Оставь раздел открытым.</p>}
     {!monthData && !loadError && <p role="status">{online ? 'Загружаем чеки…' : 'За этот месяц нет сохранённой офлайн-копии.'}</p>}
     {catalog && view === 'summary' && <>
       <Card className="gap-1 p-4">

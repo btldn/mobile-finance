@@ -11,6 +11,7 @@ import { ResponsiveDialog } from '@/components/ui/responsive-dialog'
 import { localDate, type Budget, type Operation, type Snapshot } from '@/lib/budget'
 import { api, ApiError, cachedSnapshot, createId, readLocal, signoutKey, snapshotKey, writeLocal } from '@/lib/client'
 import { Categories } from './categories'
+import { takeReceiptLink, type ReceiptLink } from '@/lib/receipt-qr-link'
 import { Field, Notice } from './controls'
 import { Dashboard, eventAsOperation } from './dashboard'
 import { Food, foodCacheKey } from './food'
@@ -36,6 +37,7 @@ export function BudgetApp() {
   const [busy, setBusy] = useState(false)
   const [operation, setOperation] = useState<Operation | null>(null)
   const [receiptOperationId, setReceiptOperationId] = useState<string>()
+  const [receiptLink, setReceiptLink] = useState<ReceiptLink>()
   const [error, setError] = useState('')
   const requestVersion = useRef(0)
   const writing = useRef(false)
@@ -86,6 +88,19 @@ export function BudgetApp() {
   }, [clearLocalBudget, showSnapshot])
 
   useEffect(() => {
+    function receiveReceipt() {
+      const link = takeReceiptLink(new URL(window.location.href), path => window.history.replaceState(null, '', path))
+      if (!link) return
+      setReceiptLink(link)
+      setReceiptOperationId(undefined)
+      setScreen({ section: 'food' })
+    }
+    receiveReceipt()
+    window.addEventListener('hashchange', receiveReceipt)
+    return () => window.removeEventListener('hashchange', receiveReceipt)
+  }, [])
+
+  useEffect(() => {
     void load()
     const reconnect = () => { void load() }
     const disconnect = () => {
@@ -95,6 +110,7 @@ export function BudgetApp() {
     }
     const followLogout = (event: StorageEvent) => {
       if (event.key !== signoutKey || !event.newValue) return
+      setReceiptLink(undefined)
       requestVersion.current += 1
       clearLocalBudget()
     }
@@ -144,6 +160,7 @@ export function BudgetApp() {
     setError('')
     requestVersion.current += 1
     writeLocal(signoutKey, 'pending')
+    setReceiptLink(undefined)
     clearLocalBudget()
     try {
       if (!navigator.onLine) throw new Error('Offline')
@@ -185,6 +202,7 @@ export function BudgetApp() {
   }
 
   function goTo(next: Section) {
+    if (next !== 'food') setReceiptLink(undefined)
     setOperation(null)
     setReceiptOperationId(undefined)
     if (next === section) window.scrollTo({ top: 0 })
@@ -348,6 +366,7 @@ export function BudgetApp() {
             {section === 'operations' && <Operations today={today} onAdd={add} budget={budget} month={month} setMonth={setMonth}
               editable={editable} onEdit={edit} receiptOperationIds={snapshot.receiptOperationIds} />}
             {section === 'food' && <Food budget={budget} revision={snapshot.revision} month={month} setMonth={setMonth}
+              receiptLink={receiptLink} onLinkHandled={() => setReceiptLink(undefined)}
               online={mode === 'ready'} editable={editable} onWrite={(data) => writeBudget('/api/receipts', 'POST', data)}
               openOperationId={receiptOperationId} onClearOperation={() => setReceiptOperationId(undefined)} />}
             {section === 'budget' && <Categories budget={budget} month={month} setMonth={setMonth} today={today} planDate={planDate}
