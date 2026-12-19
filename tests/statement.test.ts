@@ -1,8 +1,19 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { initialBudget } from '../lib/budget.ts'
+import { dashboard, initialBudget } from '../lib/budget.ts'
 import { saveSchema } from '../lib/validation.ts'
 import { matchKey, parseSber, preview, readTransactions, receiptMatches } from '../lib/statement.ts'
+
+test('Зарплата из выписки закрывает выплату на главной без повторного зачисления', () => {
+  const entry = { date: '2026-12-04', kind: 'income' as const, amount: 12345, note: 'Заработная плата.' }
+  const [row] = preview([entry], initialBudget)
+  const budget = { ...initialBudget, operations: [row.operation] }
+  const summary = dashboard(budget, '2026-12-10')
+  assert.equal(summary.income.operation?.id, row.operation.id)
+  assert.equal(summary.spendable, entry.amount)
+  assert.equal(row.operation.event, undefined)
+  assert.equal(preview([entry], budget)[0].duplicate, true)
+})
 
 test('Чек находит импортированный расход без смены категории и исключает занятые операции', () => {
   const receipt = { date: '2026-08-01', total: 12345 }

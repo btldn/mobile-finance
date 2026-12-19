@@ -3,6 +3,34 @@ import { test } from 'node:test'
 import { budgetHistory, categoryTotals, dashboard, eventsForMonth, initialBudget, ledger, monthlyComparison, monthlyPlan, parseMoney, payoutLimitsForMonth, payoutPeriod, scheduledDate, setSavingsSkipped, shiftMonth, workingDays, type Budget } from '../lib/budget.ts'
 import { backupSchema, budgetSchema } from '../lib/validation.ts'
 
+test('Аванс из старой выписки учитывает выходные и позволяет пропустить накопления', () => {
+  const budget = structuredClone(initialBudget)
+  budget.forecast = { salary: 100000, bonus: 0, tax: 0, savings: 2000, workdays: {} }
+  budget.operations.push({ id: 'import-a', kind: 'income', date: '2026-12-16', amount: 10000, note: 'Аванс по заработной плате' })
+  const today = '2026-12-21'
+  assert.equal(dashboard(budget, today).income.operation?.id, 'import-a')
+  const saved = budgetSchema.parse(setSavingsSkipped(budget, 'import-a', true))
+  assert.deepEqual(saved.operations[0].event, { templateId: 'advance', month: '2026-12', skipSavings: true })
+  assert.equal(dashboard(saved, today).distributed, true)
+  assert.equal(saved.operations.length, 1)
+})
+
+test('Для зарплаты нужно одно совпадение из выписки, явная привязка важнее', () => {
+  const budget = structuredClone(initialBudget)
+  const op = { id: 'import-a', kind: 'income' as const, date: '2026-12-05', amount: 10000, note: 'Зарплата' }
+  const salary = () => dashboard(budget, '2026-12-10').income.operation
+  budget.operations.push({ ...op, id: 'manual' }, { ...op, id: 'import-b', note: 'Возврат' },
+    { ...op, id: 'import-c', date: '2026-12-09' })
+  assert.equal(salary(), undefined)
+  budget.operations.push(op)
+  assert.equal(salary()?.id, op.id)
+  budget.operations.push({ ...op, id: 'import-d' })
+  assert.equal(salary(), undefined)
+  budget.operations.pop()
+  budget.operations.push({ ...op, id: 'confirmed', event: { templateId: 'salary', month: '2026-12' } })
+  assert.equal(salary()?.id, 'confirmed')
+})
+
 test('skipping savings survives reload, respects the limit and can be undone for one payout', () => {
   const budget = structuredClone(initialBudget)
   for (const template of budget.templates) {

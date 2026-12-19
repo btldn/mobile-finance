@@ -224,10 +224,30 @@ export function ledger(budget: Budget, through: string) {
   return { spendable, reserved, savings }
 }
 
+export function payoutKind(op: Operation) {
+  if (op.kind !== 'income') return
+  const template = op.event?.templateId
+  if (template === 'advance' || template === 'salary') return template
+  if (/аванс/i.test(op.note)) return 'advance'
+  if (/зарплат|заработн|з\/п/i.test(op.note)) return 'salary'
+}
+
 export function eventsForMonth(budget: Budget, month: string) {
   const confirmed = new Map(budget.operations.filter((operation) => operation.event?.month === month)
     .map((operation) => [operation.event!.templateId, operation]))
-  return plannedEventsForMonth(budget, month).map((event) => {
+  const planned = plannedEventsForMonth(budget, month)
+  // Сопоставляем и старые выписки, не добавляя вторую операцию в баланс.
+  for (const { template, date } of planned) {
+    if (template.kind !== 'income' || confirmed.has(template.id)) continue
+    const scheduled = Date.parse(date)
+    const matches = budget.operations.filter(op =>
+      !op.event && op.id.startsWith('import-') && payoutKind(op) === template.id &&
+      Math.abs(Date.parse(op.date) - scheduled) <= 3 * 86_400_000)
+    if (matches.length === 1) {
+      confirmed.set(template.id, { ...matches[0], event: { templateId: template.id, month } })
+    }
+  }
+  return planned.map((event) => {
     const id = event.template.id
     const payout = id === 'savings-first' ? 'salary' : id === 'savings-second' ? 'advance' : undefined
     const skipped = !!payout && !!confirmed.get(payout)?.event?.skipSavings
@@ -236,9 +256,16 @@ export function eventsForMonth(budget: Budget, month: string) {
 }
 
 export function setSavingsSkipped(budget: Budget, incomeId: string, skip: boolean): Budget {
+  const income = budget.operations.find(op => op.id === incomeId && op.kind === 'income')
+  if (!income) return budget
+  const month = income.date.slice(0, 7)
+  const event = income.event ?? [-1, 0, 1]
+    .flatMap(offset => eventsForMonth(budget, shiftMonth(month, offset)))
+    .find(item => item.operation?.id === incomeId)?.operation?.event
+  if (!event) return budget
   return { ...budget, operations: budget.operations.map(operation =>
-    operation.id === incomeId && operation.kind === 'income' && operation.event
-      ? { ...operation, event: { ...operation.event, skipSavings: skip || undefined } }
+    operation.id === incomeId
+      ? { ...operation, event: { ...event, skipSavings: skip || undefined } }
       : operation) }
 }
 

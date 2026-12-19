@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
-import type { Budget, Operation } from './budget.ts'
+import { payoutKind, type Budget, type Operation } from './budget.ts'
 
 const common = {
   date: z.iso.date().regex(/^(19|20|21)\d{2}-/),
@@ -135,14 +135,6 @@ export type Draft = {
   reviewed?: boolean
 }
 
-function payout(op: Operation) {
-  if (op.kind !== 'income') return
-  const template = op.event?.templateId
-  if (template === 'advance' || template === 'salary') return template
-  if (/аванс/i.test(op.note)) return 'advance'
-  if (/зарплат|заработн|з\/п/i.test(op.note)) return 'salary'
-}
-
 function fingerprint(data: unknown) {
   return bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(data))).slice(0, 16))
 }
@@ -172,14 +164,14 @@ export function preview(entries: Entry[], budget: Budget, remembered = new Set<s
         ?? budget.categories.find(c => c.id === aliases[source])
         ?? budget.categories.find(c => c.id === 'other'))?.id
     }
-    const payment = payout(operation)
+    const payment = payoutKind(operation)
     const day = Date.parse(date)
     const distance = (op: Operation) => Math.abs(Date.parse(op.date) - day) / 86400000
-    const score = (op: Operation) => distance(op) - (payment && payout(op) === payment ? 4 : 0)
+    const score = (op: Operation) => distance(op) - (payment && payoutKind(op) === payment ? 4 : 0)
     const possible = ids.has(id) ? [] : [0, -1, 1]
       .flatMap(offset => existing.get(key(operation, offset)) ?? [])
       .filter(op => Math.abs(op.amount - amount) < 100)
-      .filter(op => distance(op) <= (payment || payout(op) ? 3 : 1))
+      .filter(op => distance(op) <= (payment || payoutKind(op) ? 3 : 1))
       .sort((a, b) => score(a) - score(b))
     const known = remembered.size > 0 && possible.some(op => remembered.has(matchKey(id, op)))
     const duplicate = ids.has(id) || known
