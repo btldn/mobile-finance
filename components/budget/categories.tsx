@@ -6,7 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import { ResponsiveDialog } from '@/components/ui/responsive-dialog'
-import { budgetHistory, categoryTotals, eventsForMonth, fixedExpenseTemplate, formatMonth, isExpense, money, monthlyComparison, parseMoney, payoutPlanThrough, scheduledDate, type Budget, type Category } from '@/lib/budget'
+import { iconLabels, budgetHistory, categoryTotals, eventsForMonth, fixedExpenseTemplate, formatMonth, isExpense, money, monthlyComparison, parseMoney, payoutPlanThrough, scheduledDate, type Budget, type Category } from '@/lib/budget'
 import { createId } from '@/lib/client'
 import { cn } from '@/lib/utils'
 import { Field, MoneyInput, Notice } from './controls'
@@ -43,13 +43,13 @@ export function Categories({ budget, month, setMonth, today, planDate, editable,
       const current = selected === 'new' ? undefined : selected
       const limit = current && (fixed || automatic) ? current.limit : parseMoney(String(form.get('defaultLimit')))
       const monthOverride = String(form.get('monthlyLimit') ?? '').trim()
-      const category = { id: current?.id ?? createId(), name, limit }
+      const savedCategory = { id: current?.id ?? createId(), name, limit, icon: form.get('icon') as Category['icon'] }
       const monthLimits = { ...budget.monthlyLimits[month] }
-      if (monthOverride) monthLimits[category.id] = parseMoney(monthOverride)
-      else delete monthLimits[category.id]
+      if (monthOverride) monthLimits[savedCategory.id] = parseMoney(monthOverride)
+      else delete monthLimits[savedCategory.id]
       await onSave({
         ...budget,
-        categories: current ? categories.map((entry) => entry.id === category.id ? category : entry) : [...categories, category],
+        categories: current ? categories.map((entry) => entry.id === savedCategory.id ? savedCategory : entry) : [...categories, savedCategory],
         monthlyLimits: { ...budget.monthlyLimits, [month]: monthLimits },
       })
       setSelected(null)
@@ -62,6 +62,7 @@ export function Categories({ budget, month, setMonth, today, planDate, editable,
   const automatic = category?.id === 'other'
   const template = category && fixedExpenseTemplate(budget, category.id)
   const fixed = template && (budget.forecast || template.amount > 0) ? template : undefined
+  const defaultIcon = category?.icon ?? (category && Object.hasOwn(iconLabels, category.id) ? category.id : 'other')
   const override = category ? budget.monthlyLimits[month]?.[category.id] : undefined
   const close = () => { setSelected(null); setError('') }
 
@@ -126,6 +127,15 @@ export function Categories({ budget, month, setMonth, today, planDate, editable,
               </Field>
             </div>
             }
+            <fieldset className="min-w-0">
+              <legend className="mb-2 text-sm font-medium">Иконка</legend>
+              <div className="grid max-h-48 grid-cols-[repeat(auto-fit,minmax(2.75rem,1fr))] gap-1 overflow-y-auto p-1">
+                {Object.entries(iconLabels).map(([id, label]) => <label key={id} title={label} className="relative grid cursor-pointer place-items-center">
+                  <input type="radio" name="icon" value={id} defaultChecked={defaultIcon === id} aria-label={label} className="peer sr-only" />
+                  <CategoryIcon id={id} className="bg-muted peer-checked:bg-primary peer-checked:text-primary-foreground peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2" />
+                </label>)}
+              </div>
+            </fieldset>
             {error && <Notice error>{error}</Notice>}
             <div className="grid gap-2 sm:flex sm:justify-end">
               <Button type="submit" disabled={!editable}>Сохранить</Button>
@@ -298,7 +308,7 @@ function CategoryRow({ category, total, editable, onEdit }: {
   const over = total.remaining < 0
   return <li className="grid gap-2 py-3">
     <div className="flex items-center gap-2">
-      <CategoryIcon id={category.id} />
+      <CategoryIcon id={category.icon ?? category.id} />
       <div className="min-w-0 flex-1">
         <p className="wrap-anywhere font-semibold">{category.name}</p>
         <p className={cn('wrap-anywhere text-base font-bold tabular-nums', over && 'text-destructive')}>

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { initialBudget, isExpense, workingDays } from './budget.ts'
+import { iconLabels, initialBudget, isExpense, workingDays } from './budget.ts'
 
 const id = z.string().regex(/^[a-z0-9-]{1,64}$/)
 const month = z.string().regex(/^(?:19|20|21)\d{2}-(?:0[1-9]|1[0-2])$/)
@@ -12,7 +12,7 @@ export const budgetSchema = z.object({
   startDate: date.optional(),
   openingBalance: amount,
   periodLimits: z.tuple([amount, amount]),
-  categories: z.array(z.object({ id, name, limit: amount })).min(1).max(100),
+  categories: z.array(z.object({ id, name, limit: amount, icon: z.enum(Object.keys(iconLabels) as (keyof typeof iconLabels)[]).optional() })).min(1).max(100),
   monthlyLimits: z.record(month, z.record(id, amount)),
   templates: z.array(z.object({ id, name, kind, amount, day: z.number().int().min(1).max(31), categoryId: id.optional() })),
   operations: z.array(z.object({

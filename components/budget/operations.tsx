@@ -34,7 +34,7 @@ function subscribeToDesktop(change: () => void) {
 
 function OperationIcon({ kind, categoryId, className }: { kind: Kind; categoryId?: string; className?: string }) {
   if (kind === 'expense' || kind === 'rent') {
-    return <CategoryIcon id={kind === 'rent' ? 'housing' : categoryId} className={className} />
+    return <CategoryIcon id={categoryId ?? (kind === 'rent' ? 'housing' : undefined)} className={className} />
   }
   const { Icon, tone } = transferIcons[kind]
   return <span aria-hidden className={cn('grid size-11 shrink-0 place-items-center rounded-full', tone, className)}>
@@ -128,7 +128,7 @@ function OperationRows({ budget, operations, editable, onEdit, receiptOperationI
         onEdit ? 'grid-cols-[auto_minmax(0,1fr)_auto] min-[420px]:grid-cols-[auto_minmax(0,1fr)_fit-content(40%)_auto]'
           : 'grid-cols-[auto_minmax(0,1fr)_fit-content(45%)] lg:py-4',
       )}>
-        <OperationIcon kind={operation.kind} categoryId={category?.id} className={onEdit ? 'max-[420px]:row-span-2' : undefined} />
+        <OperationIcon kind={operation.kind} categoryId={category?.icon ?? category?.id} className={onEdit ? 'max-[420px]:row-span-2' : undefined} />
         <div className="min-w-0">
           <p className="wrap-anywhere text-base font-semibold">{title}</p>
           {subtitle !== title && <p className="wrap-anywhere text-xs text-muted-foreground">{subtitle}</p>}
@@ -300,7 +300,7 @@ export function OperationForm({ budget, operation, exists, editable, busy, today
           <Field>
             <FieldLabel htmlFor={`${formId}-kind`}>Тип</FieldLabel>
             <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2">
-              <OperationIcon kind={kind} categoryId={operation.categoryId} />
+              <OperationIcon kind={kind} categoryId={budget.categories.find(c => c.id === categoryId)?.icon ?? categoryId} />
               <OperationSelect desktop={desktop} id={`${formId}-kind`} value={kind} options={kindOptions}
                 disabled={!editable || !!operation.event} onChange={(value) => {
                   const nextKind = value as Kind

@@ -96,6 +96,7 @@ export function Settings({ receiptOperationIds, section, direction, heading, onO
   const forecastMode = Boolean(forecast) || automatic
   const month = today.slice(0, 7)
   const rent = budget.templates.find(({ id }) => id === 'rent')!
+  const rentIcon = budget.categories.find(c => c.id === rent.categoryId)?.icon
   const utilities = budget.templates.find(({ id }) => id === 'utilities')!
   const categories = budget.categories.filter(({ id }) => !fixedExpenseTemplate(budget, id))
   const schedule = budget.templates.filter(({ kind }) => kind === 'income' || isExpense(kind))
@@ -319,11 +320,11 @@ export function Settings({ receiptOperationIds, section, direction, heading, onO
       </>}
       {section === 'payments' && <>
         <Card tone="reserve"><CardContent className="flex items-center gap-3">
-          <Illustration name="reserve" className="size-16" />
+          {rentIcon ? <CategoryIcon id={rentIcon} className="size-16" /> : <Illustration name="reserve" className="size-16" />}
             <Field label="Аренда, ₽"><MoneyInput name="amount-rent" amount={rent.amount} disabled={!editable} /></Field>
         </CardContent></Card>
         <Card><CardContent className="flex items-center gap-3">
-          <CategoryIcon id="utilities" className="size-16" />
+          <CategoryIcon id={budget.categories.find(c => c.id === utilities.categoryId)?.icon ?? utilities.categoryId} className="size-16" />
             <Field label="ЖКУ, ₽"><MoneyInput name="amount-utilities" amount={utilities.amount} disabled={!editable} /></Field>
         </CardContent></Card>
         <Card tone="savings"><CardContent className="flex items-center gap-3">
@@ -336,7 +337,7 @@ export function Settings({ receiptOperationIds, section, direction, heading, onO
         <p className="pb-2 text-muted-foreground">Обычные лимиты действуют каждый месяц. Для отдельного месяца измени лимит во вкладке «Бюджет».</p>
         <div className="divide-y divide-border">
           {categories.map(category => <label key={category.id} className="grid gap-2 py-3 min-[380px]:grid-cols-[1fr_8rem] min-[380px]:items-center">
-            <span className="flex items-center gap-2 wrap-anywhere font-semibold"><CategoryIcon id={category.id} />{category.name}{category.id !== 'other' && ', ₽'}</span>
+            <span className="flex items-center gap-2 wrap-anywhere font-semibold"><CategoryIcon id={category.icon ?? category.id} />{category.name}{category.id !== 'other' && ', ₽'}</span>
               {category.id === 'other'
                 ? <span className="text-sm text-muted-foreground">Автоматически за {formatMonth(month)} · {money(categoryTotals(budget, category, month).limit)}</span>
                 : <MoneyInput name={`limit-${category.id}`} amount={category.limit} disabled={!editable} />}

@@ -274,6 +274,13 @@ test('other takes the monthly remainder, ignoring legacy limits and actual spend
   assert.equal(monthlyComparison(b, '2027-05', '2027-05-01').plan.spare, -999)
 })
 
+test('category icons survive validation and unknown keys are rejected', () => {
+  const b = structuredClone(initialBudget)
+  b.categories[0].icon = 'coffee'
+  assert.equal(budgetSchema.parse(b).categories[0].icon, 'coffee')
+  assert.equal(budgetSchema.safeParse({ ...b, categories: b.categories.map(c => ({ ...c, icon: 'unknown' })) }).success, false)
+})
+
 test('budget history includes Excel, current, operation and override months with consistent totals', () => {
   const budget = structuredClone(initialBudget)
   budget.templates.find(({ id }) => id === 'salary')!.amount = 1_000

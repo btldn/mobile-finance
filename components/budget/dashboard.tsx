@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Disclosure, StatusBadge } from './presentation'
+import { CategoryIcon, Disclosure, StatusBadge } from './presentation'
 import { Illustration } from '@/components/ui/illustration'
 import { OperationList } from './operations'
 import { ArrowDownLeft, ArrowUpRight, Check, ChevronLeft, ChevronRight, House, PiggyBank, Plus, ReceiptText, Wallet } from 'lucide-react'
@@ -143,15 +143,15 @@ export function Dashboard({ receiptOperationIds, onOpenReceipt, budget, today, m
           {emptyPlan && <p className="text-sm text-muted-foreground">
             Укажи суммы вручную или задай план в разделе «Настройки» → «{budget.forecast ? 'Платежи и накопления' : 'Ручной план'}».
           </p>}
-          <EventList prominent events={checklist} today={dashboardDate} editable={editable} onEvent={onEvent} rentReserve={summary.reserved} />
+          <EventList categories={budget.categories} prominent events={checklist} today={dashboardDate} editable={editable} onEvent={onEvent} rentReserve={summary.reserved} />
         </div>}
         {skippedNotice(income, true)}
         {income.operation && optional.length > 0 && !emptyPlan && <Disclosure title="Добавить вне плана">
-          <EventList events={optional} today={dashboardDate} editable={editable} onEvent={onEvent} />
+          <EventList categories={budget.categories} events={optional} today={dashboardDate} editable={editable} onEvent={onEvent} />
         </Disclosure>}
         {completed.length > 0 && <section className="not-first:pt-2" aria-labelledby="completed-payout-heading">
           <h3 id="completed-payout-heading" className="text-sm font-semibold">Выполнено</h3>
-          <EventList events={completed} today={dashboardDate} editable={editable} onEvent={onEvent} />
+          <EventList categories={budget.categories} events={completed} today={dashboardDate} editable={editable} onEvent={onEvent} />
         </section>}
         <div className="grid grid-cols-1 gap-1">
           {emptyPlan ? <p>Остаток до распределения · {money(summary.spendable)}</p> : !distributed &&
@@ -286,7 +286,7 @@ export function Dashboard({ receiptOperationIds, onOpenReceipt, budget, today, m
               {skippedNotice(income)}
               {allocations.length > 0 && <div className="grid gap-1 px-3">
                 {pending.length > 0 && <h3 className="text-sm font-medium text-muted-foreground">После выплаты</h3>}
-                <PayoutActions pending={pending} completed={completed} today={today} editable={editable} onEvent={onEvent} />
+                <PayoutActions categories={budget.categories} pending={pending} completed={completed} today={today} editable={editable} onEvent={onEvent} />
               </div>}
               {(limit > 0 || budget.forecast) && <p className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-3 text-muted-foreground">
                 <span>{limitLabel}</span>
@@ -296,7 +296,7 @@ export function Dashboard({ receiptOperationIds, onOpenReceipt, budget, today, m
           })}
           {showEvent(monthlyRent) && <section aria-labelledby="monthly-rent-heading" className="grid gap-1 rounded-2xl bg-muted px-3 pt-3 pb-1">
             <CardTitle id="monthly-rent-heading">Аренда</CardTitle>
-            <EventList events={[monthlyRent]} today={today} editable={editable} onEvent={onEvent} separated={false} />
+            <EventList categories={budget.categories} events={[monthlyRent]} today={today} editable={editable} onEvent={onEvent} separated={false} />
           </section>}
         </div>
       </Disclosure>
@@ -377,7 +377,8 @@ function eventAmountColor({ template: { kind } }: Event) {
   return kind === 'income' ? 'text-success' : isExpense(kind) ? 'text-destructive' : 'text-foreground'
 }
 
-function PayoutActions({ pending, completed, today, editable, onEvent }: {
+function PayoutActions({ categories, pending, completed, today, editable, onEvent }: {
+  categories: Budget['categories']
   pending: Event[]
   completed: Event[]
   today: string
@@ -385,25 +386,28 @@ function PayoutActions({ pending, completed, today, editable, onEvent }: {
   onEvent: (event: Event) => void
 }) {
   return <div className="grid gap-1">
-    {pending.length > 0 && <EventList events={pending} today={today} editable={editable} onEvent={onEvent} separated={false} />}
+    {pending.length > 0 && <EventList categories={categories} events={pending} today={today} editable={editable} onEvent={onEvent} separated={false} />}
     {completed.length > 0 && <Disclosure title={`Выполнено · ${completed.length}`} className="text-muted-foreground">
-      <EventList events={completed} today={today} editable={editable} onEvent={onEvent} separated={false} />
+      <EventList categories={categories} events={completed} today={today} editable={editable} onEvent={onEvent} separated={false} />
     </Disclosure>}
   </div>
 }
 
-function EventIcon({ kind, inPlan, done }: { kind: Operation['kind']; inPlan?: boolean; done?: boolean }) {
+function EventIcon({ kind, icon, inPlan, done }: { kind: Operation['kind']; icon?: string; inPlan?: boolean; done?: boolean }) {
   const Icon = eventIcons[kind]
+  if (icon && !inPlan) return <CategoryIcon id={icon} className="size-7 [&>svg]:size-4" />
   if (!inPlan) return <span className="grid size-7 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground" aria-hidden>
     <Icon className="size-4" />
   </span>
   return <span className="relative size-9" aria-hidden>
-    <Illustration name={kind === 'reserve' ? 'reserve' : payoutStyles[kind].image} className="size-full" />
+    {icon ? <CategoryIcon id={icon} className="size-full" />
+      : <Illustration name={kind === 'reserve' ? 'reserve' : payoutStyles[kind].image} className="size-full" />}
     {done && <Check className="absolute -right-0.5 -bottom-0.5 rounded-full bg-success p-0.5 text-card ring-2 ring-card" strokeWidth={3} />}
   </span>
 }
 
-function EventList({ events, today, editable, onEvent, rentReserve, separated = true, prominent = false }: {
+function EventList({ categories, events, today, editable, onEvent, rentReserve, separated = true, prominent = false }: {
+  categories: Budget['categories']
   prominent?: boolean
   events: Event[]
   today: string
@@ -425,7 +429,8 @@ function EventList({ events, today, editable, onEvent, rentReserve, separated = 
           className={`grid w-full gap-2 text-left disabled:opacity-100 ${rent
             ? 'grid-cols-[auto_minmax(0,1fr)_auto] rounded-2xl bg-reserve-surface p-3 hover:bg-reserve-surface/75'
             : 'grid-cols-[auto_minmax(0,1fr)_fit-content(42%)_auto] px-0 py-2'} ${separated && !rent ? 'rounded-xl' : ''} ${prominent ? 'text-base font-semibold' : ''}`}>
-          <EventIcon kind={template.kind} inPlan={separated} done={separated && !!operation} />
+          <EventIcon kind={template.kind} icon={categories.find(c => c.id === template.categoryId)?.icon}
+            inPlan={separated} done={separated && !!operation} />
           <span className={separated ? 'grid gap-0.5 wrap-anywhere' : 'wrap-anywhere'}>
             <span>
               <span className="sr-only">{operation ? 'Изменить' : 'Подтвердить'} · </span>

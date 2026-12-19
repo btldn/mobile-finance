@@ -1,3 +1,5 @@
+import type { iconLabels } from '@/lib/budget'
+import { Car, Fuel, Bike, Plane, TrainFront, Luggage, HeartPulse, Pill, Dumbbell, Scissors, Shirt, PawPrint, Baby, Gift, Heart, Flower2, GraduationCap, BookOpen, Briefcase, Smartphone, Wifi, Laptop, Music, Gamepad2, Palette, Camera, Wrench, Sofa, Wallet, CreditCard, Landmark, Star } from 'lucide-react'
 import type { ReactNode } from 'react'
 import {
   Apple, Banana, Bean, Beef, Beer, BottleWine, Bus, CakeSlice, Candy, Carrot, ChefHat, ChevronDown, Clapperboard,
@@ -27,9 +29,47 @@ export function SegmentedControl<T extends string>({ label, value, options, onCh
   </div>
 }
 
-const categoryIcons: Record<string, LucideIcon> = {
+const categoryIcons: Record<keyof typeof iconLabels, LucideIcon> = {
   food: ShoppingBasket, lunch: Utensils, transport: Bus, subscriptions: ReceiptText,
   leisure: Clapperboard, shopping: ShoppingBag, utilities: Zap, housing: House,
+  other: Tag,
+  coffee: Coffee,
+  pizza: Pizza,
+  cake: CakeSlice,
+  apple: Apple,
+  car: Car,
+  fuel: Fuel,
+  bike: Bike,
+  plane: Plane,
+  train: TrainFront,
+  travel: Luggage,
+  health: HeartPulse,
+  pills: Pill,
+  sport: Dumbbell,
+  beauty: Scissors,
+  shirt: Shirt,
+  pets: PawPrint,
+  baby: Baby,
+  gift: Gift,
+  heart: Heart,
+  flowers: Flower2,
+  study: GraduationCap,
+  books: BookOpen,
+  work: Briefcase,
+  phone: Smartphone,
+  wifi: Wifi,
+  laptop: Laptop,
+  music: Music,
+  games: Gamepad2,
+  art: Palette,
+  photo: Camera,
+  repair: Wrench,
+  sofa: Sofa,
+  water: Droplet,
+  wallet: Wallet,
+  card: CreditCard,
+  bank: Landmark,
+  star: Star,
 }
 
 const foodIcons: Record<string, LucideIcon> = {
@@ -52,7 +92,7 @@ export function CategoryIcon({ id, variant = 'budget', className }: {
   const isFood = variant === 'food'
   const Icon = isFood
     ? foodIconsById.get(id ?? '') ?? ShoppingBasket
-    : (id && Object.hasOwn(categoryIcons, id) && categoryIcons[id]) || Tag
+    : (id && Object.hasOwn(categoryIcons, id) && categoryIcons[id as keyof typeof categoryIcons]) || Tag
   return <span aria-hidden className={cn('grid shrink-0 place-items-center rounded-full bg-expense-surface',
     isFood ? 'size-9' : 'size-11', className)}>
     <Icon className={isFood ? 'size-4' : 'size-5'} />
