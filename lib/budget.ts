@@ -1,3 +1,5 @@
+import { isWorkday } from './production-calendar.ts'
+
 export type Kind = 'income' | 'expense' | 'reserve' | 'savings' | 'rent'
 export const iconLabels = {
   food: 'Продукты',
@@ -150,17 +152,12 @@ export const workbookWorkdays: ReadonlyMap<string, { total: number; first: numbe
   ['2027-05', { total: 19, first: 8 }],
 ])
 
-function isWorkday(calendar: NonNullable<Budget['forecast']>['workdays'], date: string) {
-  const weekday = new Date(date).getUTCDay()
-  return calendar[date] ?? (weekday !== 0 && weekday !== 6)
-}
-
 export function workingDays(month: string, calendar: NonNullable<Budget['forecast']>['workdays']) {
   const last = Number(scheduledDate(month, 31).slice(-2))
   let total = 0
   let first = 0
   for (let day = 1; day <= last; day++) {
-    if (!isWorkday(calendar, `${month}-${twoDigits(day)}`)) continue
+    if (!isWorkday(`${month}-${twoDigits(day)}`, calendar)) continue
     total++
     if (day <= 15) first++
   }
@@ -169,10 +166,9 @@ export function workingDays(month: string, calendar: NonNullable<Budget['forecas
 
 function payoutDate(budget: Budget, month: string, day: number) {
   const scheduled = scheduledDate(month, day)
-  if (!budget.forecast) return scheduled
   const date = new Date(scheduled)
   let result = scheduled
-  while (!isWorkday(budget.forecast.workdays, result)) {
+  while (!isWorkday(result, budget.forecast?.workdays)) {
     date.setUTCDate(date.getUTCDate() - 1)
     result = date.toISOString().slice(0, 10)
   }
@@ -249,23 +245,16 @@ export function payoutPeriod(budget: Budget, date: string) {
   const month = date.slice(0, 7)
   const salary = budget.templates.find((template) => template.id === 'salary')!
   const advance = budget.templates.find((template) => template.id === 'advance')!
-  if (budget.forecast) {
-    const boundaries = [-1, 0, 1, 2].flatMap((offset) => {
-      const payoutMonth = shiftMonth(month, offset)
-      return [salary, advance].map(({ day, id }) => ({
-        date: payoutDate(budget, payoutMonth, day), month: payoutMonth, first: id === 'salary',
-      }))
-    }).sort((first, second) => first.date.localeCompare(second.date))
-    const endIndex = boundaries.findIndex((boundary) => boundary.date > date)
-    const start = boundaries[endIndex - 1]
-    const limits = payoutLimitsForMonth(budget, start.month)
-    return { start: start.date, end: boundaries[endIndex].date, limit: limits[start.first ? 0 : 1] }
-  }
-  const first = scheduledDate(month, salary.day)
-  const second = scheduledDate(month, advance.day)
-  if (date < first) return { start: scheduledDate(shiftMonth(month, -1), advance.day), end: first, limit: budget.periodLimits[1] }
-  if (date < second) return { start: first, end: second, limit: budget.periodLimits[0] }
-  return { start: second, end: scheduledDate(shiftMonth(month, 1), salary.day), limit: budget.periodLimits[1] }
+  const boundaries = [-1, 0, 1, 2].flatMap((offset) => {
+    const payoutMonth = shiftMonth(month, offset)
+    return [salary, advance].map(({ day, id }) => ({
+      date: payoutDate(budget, payoutMonth, day), month: payoutMonth, first: id === 'salary',
+    }))
+  }).sort((first, second) => first.date.localeCompare(second.date))
+  const endIndex = boundaries.findIndex((boundary) => boundary.date > date)
+  const start = boundaries[endIndex - 1]
+  const limits = payoutLimitsForMonth(budget, start.month)
+  return { start: start.date, end: boundaries[endIndex].date, limit: limits[start.first ? 0 : 1] }
 }
 
 export function ledger(budget: Budget, through: string) {

@@ -167,6 +167,39 @@ test('valid backups preserve data and reject duplicate event confirmations', () 
   assert.equal(budgetSchema.safeParse(budget).success, false)
 })
 
+test('Пятидневка РФ учитывает праздники, рабочую субботу и ручные поправки', () => {
+  const counts = (year: number) => Array.from({ length: 12 }, (_, i) =>
+    workingDays(shiftMonth(`${year}-01`, i), {}).total)
+  assert.deepEqual(counts(2026), [15, 19, 21, 22, 19, 21, 23, 21, 22, 22, 20, 22])
+  assert.deepEqual(counts(2027), [15, 19, 22, 22, 19, 21, 22, 22, 22, 21, 20, 22])
+  assert.deepEqual(workingDays('2027-01', {}), { first: 5, total: 15 })
+  const budget = structuredClone(initialBudget)
+  assert.equal(payoutPeriod(budget, '2027-02-19').end, '2027-02-20')
+  budget.forecast = { salary: 0, bonus: 0, tax: 0, savings: 0, workdays: { '2027-02-20': false, '2026-12-31': true } }
+  assert.equal(payoutPeriod(budget, '2027-02-19').start, '2027-02-19')
+  assert.equal(payoutPeriod(budget, '2026-12-19').end, '2026-12-31')
+})
+
+test('Досрочная зарплата из выписки открывает январский период в обоих режимах', () => {
+  for (const forecast of [undefined, { salary: 300000, bonus: 0, tax: 0, savings: 0, workdays: {} }]) {
+    const budget = structuredClone(initialBudget)
+    budget.forecast = forecast
+    budget.operations.push({ id: 'import-pay', kind: 'income', amount: 10000, date: '2026-12-30', note: 'Заработная плата.' })
+    const before = dashboard(budget, '2026-12-19')
+    assert.equal(before.period.start, '2026-12-18')
+    assert.equal(before.period.end, '2026-12-30')
+    assert.equal(before.spendable, 0)
+    for (const date of ['2026-12-30', '2027-01-05']) {
+      const current = dashboard(budget, date)
+      assert.equal(current.period.start, '2026-12-30')
+      assert.equal(current.period.end, '2027-01-20')
+      assert.equal(current.income.month, '2027-01')
+      assert.equal(current.income.operation?.id, 'import-pay')
+      assert.equal(current.spendable, 10000)
+    }
+  }
+})
+
 test('automatic pay uses the earning month and tracks early salary in the calendar month it arrives', () => {
   const budget = structuredClone(initialBudget)
   budget.forecast = {
@@ -175,13 +208,13 @@ test('automatic pay uses the earning month and tracks early salary in the calend
   }
   budget.monthlyLimits['2027-01'] = { food: 101 }
   const event = (month: string, id: string) => eventsForMonth(budget, month).find(({ template }) => template.id === id)!
-  assert.deepEqual(workingDays('2027-01', budget.forecast.workdays), { first: 9, total: 19 })
+  assert.deepEqual(workingDays('2027-01', budget.forecast.workdays), { first: 6, total: 16 })
   assert.equal(event('2027-01', 'advance').template.amount, 290_000)
   assert.equal(event('2027-01', 'advance').template.amount + event('2027-02', 'salary').template.amount, 957_002)
   assert.equal(event('2026-12', 'advance').date, '2026-12-18')
-  assert.equal(event('2027-01', 'salary').date, '2026-12-31')
-  assert.equal(event('2027-01', 'reserve-first').date, '2026-12-31')
-  assert.deepEqual(payoutPeriod(budget, '2026-12-31'), { start: '2026-12-31', end: '2027-01-20', limit: 145_000 })
+  assert.equal(event('2027-01', 'salary').date, '2026-12-30')
+  assert.equal(event('2027-01', 'reserve-first').date, '2026-12-30')
+  assert.deepEqual(payoutPeriod(budget, '2026-12-31'), { start: '2026-12-30', end: '2027-01-20', limit: 145_000 })
   assert.equal(monthlyPlan(budget, '2027-01')?.income, 290_000)
   assert.equal(monthlyPlan(budget, '2026-12')?.income, 957_002 + event('2026-12', 'salary').template.amount)
 })
@@ -192,7 +225,7 @@ test('automatic pay uses the six workbook months before returning to the edited 
   const amount = (month: string, id: string) => eventsForMonth(budget, month).find(({ template }) => template.id === id)?.template.amount
   const months = [
     ['2026-12', 22, 11], ['2027-01', 15, 5], ['2027-02', 19, 11], ['2027-03', 22, 10],
-    ['2027-04', 22, 11], ['2027-05', 19, 8], ['2027-06', 21, 10],
+    ['2027-04', 22, 11], ['2027-05', 19, 8], ['2027-06', 20, 9],
   ] as const
   for (const [month, total, first] of months) {
     const advance = Math.round(660_000 * first / total)

@@ -372,8 +372,13 @@ export function Settings({ receiptOperationIds, section, direction, heading, onO
         </CardContent></Card>
       })}
       {section === 'calendar' && <Card><CardContent className="grid gap-4 sm:grid-cols-2">
-        <h2 className="text-lg font-bold sm:col-span-2">Поправки к пятидневке</h2>
-        <p id="calendar-help" className="text-xs text-muted-foreground sm:col-span-2">Введи даты по одной на строку в формате ГГГГ-ММ-ДД. Выплата в выходной переносится на предыдущий рабочий день. Вне таблицы поправки влияют и на суммы прогноза.</p>
+        <h2 className="text-lg font-bold sm:col-span-2">Поправки к календарю</h2>
+        <p id="calendar-help" className="text-xs text-muted-foreground sm:col-span-2">
+          Праздники и переносы по РФ на 2026–2027 годы уже учтены. В другие годы действует обычная пятидневка.
+          Зарплата и аванс в нерабочий день переносятся на предыдущий рабочий день.
+          Если твой график отличается, введи даты по одной на строку в формате ГГГГ-ММ-ДД.
+          Для месяцев вне таблицы Excel поправки меняют и суммы прогноза.
+        </p>
             {calendarFields.map(({ name, label, working }) => <Field key={name} label={label}>
               <textarea name={name} className={`${controlClass} min-h-24`} rows={3} disabled={!editable}
                 aria-describedby="calendar-help" defaultValue={Object.keys(forecast?.workdays ?? {}).sort()
