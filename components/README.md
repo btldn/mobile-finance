@@ -109,9 +109,9 @@ Inter используется в заголовках, строках и фор
 | `budget/MoneyInput` | Ввод рублей с десятичной клавиатурой. `amount` задаёт начальную сумму в копейках, по умолчанию 0. Для управляемого поля передай строку в рублях через `value`. Примеры `<MoneyInput name="limit" amount={12500} />` и `<MoneyInput name="amount" value={text} onChange={handleChange} placeholder="0" />`. |
 | `budget/Select` | Нативный выбор с видом поля ввода. Пример `<Select name="category"><option value="food">Продукты</option></Select>`. |
 | `budget/Notice` | Состояние, успешное сохранение (`success`) или ошибка (`error`). Пример `<Notice error>Проверь сумму.</Notice>`. |
-| `budget/MonthPicker` | Выбор календарного месяца с отображением года на поверхности Glisse `Glass` с кнопками 44 px. Пример `<MonthPicker month={month} onChange={setMonth} />`. |
+| `budget/MonthPicker` | Выбор месяца и года с кнопками 44 px. Класс `month-glass` добавляет голубой оттенок к общей с нижним меню поверхности Glisse `Glass`. Пример `<MonthPicker month={month} onChange={setMonth} />`. |
 | `budget/ScreenHeading` | Общий заголовок вкладок и подразделов. Поддерживает предыдущее название для плавной смены, кнопку назад и действие справа. Пример `<ScreenHeading title="Бюджет" previousTitle="Операции" />`. |
 | `budget/Sidebar` | Боковое меню на общем фоне от 768 px. От 1024 px рядом со значками видны подписи. Пример `<Sidebar active={section} onChange={goTo} />`. |
-| `budget/BottomNav` | Закреплённое нижнее меню с поверхностью Glisse `Glass` в варианте `regular`, классом `nav-glass` и отступом для безопасной области. Для жестов передай ссылку на подложку. Пример `<BottomNav active={section} onChange={goTo} indicatorRef={indicator} />`. Без ссылки работают нажатия и клавиатура. |
+| `budget/BottomNav` | Закреплённое меню с отступом для безопасной области. Класс `nav-glass` на Glisse `Glass` в варианте `regular` размывает фон, а голубая линза выделяет активную вкладку. Для жестов передай ссылку на подложку. Пример `<BottomNav active={section} onChange={goTo} indicatorRef={indicator} />`. Без ссылки работают нажатия и клавиатура. |
 
 Главная, операции, категории и настройки используют эти элементы и остаются экранами предметной области.
