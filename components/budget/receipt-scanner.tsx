@@ -36,7 +36,7 @@ function createDecoder() {
       stopped = true
       close()
     },
-    async read(canvas: HTMLCanvasElement, context: CanvasRenderingContext2D, recover: boolean) {
+    async read(canvas: HTMLCanvasElement, context: CanvasRenderingContext2D) {
       if (!fallback) {
         try {
           const decoder = worker ??= new Worker(new URL('../../lib/receipt-qr.worker.ts', import.meta.url))
@@ -50,7 +50,7 @@ function createDecoder() {
             }
             decoder.onmessage = event => pending?.(event.data)
             decoder.onerror = decoder.onmessageerror = close
-            decoder.postMessage({ frame, recover } satisfies ScanRequest, [frame.data.buffer])
+            decoder.postMessage({ frame, recover: true } satisfies ScanRequest, [frame.data.buffer])
           })
           if (result !== null) return result
         } catch {
@@ -61,6 +61,7 @@ function createDecoder() {
         fallback = true
       }
       const { BrowserQRCodeReader } = await import('@zxing/browser')
+      if (stopped) return ''
       try {
         return new BrowserQRCodeReader().decodeFromCanvas(canvas).getText().trim()
       } catch (error) {
@@ -114,6 +115,7 @@ export function ReceiptScanner({ onRead, busy }: { onRead: (value: string) => vo
   const [error, setError] = useState('')
   const [decoding, setDecoding] = useState(false)
   const [status, setStatus] = useState('')
+  const [locked, setLocked] = useState(false)
   const submitScan = useEffectEvent((value: string) => {
     if (!busy) onRead(value)
   })
@@ -124,10 +126,12 @@ export function ReceiptScanner({ onRead, busy }: { onRead: (value: string) => vo
     let stream: MediaStream | undefined
     let timer: number | undefined
     const target = video.current
-    const decoder = createDecoder()
+    const canvas = document.createElement('canvas')
+    let decoder: ReturnType<typeof createDecoder> | undefined
     function stop() {
       cancelled = true
-      decoder.stop()
+      decoder?.stop()
+      canvas.width = 0
       window.clearTimeout(timer)
       stream?.getTracks().forEach((track) => track.stop())
       target.srcObject = null
@@ -143,7 +147,7 @@ export function ReceiptScanner({ onRead, busy }: { onRead: (value: string) => vo
         stream = await navigator.mediaDevices.getUserMedia({
           video: {
             ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: 'environment' } }),
-            width: { ideal: 1920 }, height: { ideal: 1080 },
+            width: { ideal: 3840 }, height: { ideal: 2160 },
           },
           audio: false,
         })
@@ -164,27 +168,52 @@ export function ReceiptScanner({ onRead, busy }: { onRead: (value: string) => vo
         void navigator.mediaDevices.enumerateDevices?.().then(list => {
           if (!cancelled) setDevices(list.filter(d => d.kind === 'videoinput' && d.deviceId))
         }).catch(() => {})
-        const canvas = document.createElement('canvas')
+        const { receiptCorners, createCaptureGate } = await import('@/lib/receipt-qr')
+        if (cancelled) return
+        const preview = document.createElement('canvas')
+        const size = 400
+        preview.width = preview.height = size
+        const small = preview.getContext('2d', { willReadFrequently: true })
         const context = canvas.getContext('2d', { willReadFrequently: true })
-        if (!context) return fail('Не удалось обработать видео. Попробуй выбрать фото.')
+        if (!context || !small) return fail('Не удалось обработать видео. Попробуй выбрать фото.')
         const started = Date.now()
-        let frame = 0
+        const gate = createCaptureGate(size)
+        const guide = 'Помести QR-код в рамку. Чек загрузится автоматически.'
+        let lastTime = -1
         const scan = async () => {
           if (cancelled) return
           const { videoWidth: width, videoHeight: height } = target
-          if (target.readyState >= 2 && width && height) {
-            // Alternate the visible square and a tighter crop for small receipt codes.
-            const side = Math.min(width, height) * (frame++ % 2 ? 0.65 : 1)
-            const recover = frame % 4 === 3
-            const size = Math.min(recover ? 1280 : 800, Math.round(side))
-            if (canvas.width !== size || canvas.height !== size) canvas.width = canvas.height = size
+          if (target.readyState >= 2 && width && height && target.currentTime !== lastTime) {
+            lastTime = target.currentTime
+            const side = Math.min(width, height)
             let value = ''
             try {
-              context.drawImage(target, (width - side) / 2, (height - side) / 2, side, side, 0, 0, size, size)
-              value = await decoder.read(canvas, context, recover)
+              small.drawImage(target, (width - side) / 2, (height - side) / 2, side, side, 0, 0, size, size)
+              const frame = small.getImageData(0, 0, size, size)
+              small.clearRect(0, 0, size, size)
+              const phase = gate(receiptCorners(frame), performance.now())
+              frame.data.fill(0)
+              setLocked(phase !== 'search')
+              if (phase !== 'capture') {
+                setStatus(phase === 'hold' ? 'Не двигай камеру…' : Date.now() - started > 5000
+                  ? 'Помести весь код в кадр. Измени расстояние или убери блики.' : guide)
+                timer = window.setTimeout(scan, 110)
+                return
+              }
+              setStatus('Распознаю…')
+              canvas.width = canvas.height = side
+              context.drawImage(target, (width - side) / 2, (height - side) / 2, side, side, 0, 0, side, side)
+              decoder = createDecoder()
+              value = await decoder.read(canvas, context)
               if (cancelled) return
             } catch {
               return fail('Не удалось прочитать видео. Открой камеру снова.')
+            } finally {
+              if (decoder) {
+                decoder.stop()
+                decoder = undefined
+                canvas.width = 0
+              }
             }
             if (value && parseReceiptQr(value)) {
               stop()
@@ -194,11 +223,14 @@ export function ReceiptScanner({ onRead, busy }: { onRead: (value: string) => vo
               return
             }
             if (value) setStatus('Это не QR-код чека. Наведи камеру на код с чека.')
-            else if (Date.now() - started > 5000) setStatus('Код пока не читается. Измени расстояние или убери блики.')
+            else setStatus('Код пока не читается. Измени расстояние или убери блики.')
+            setLocked(false)
+            timer = window.setTimeout(scan, 700)
+            return
           }
           timer = window.setTimeout(scan, 150)
         }
-        setStatus('Помести QR-код в рамку. Чек загрузится автоматически.')
+        setStatus(guide)
         scan()
       } catch {
         fail('Не удалось открыть камеру. Проверь разрешение или выбери фото.')
@@ -228,7 +260,7 @@ export function ReceiptScanner({ onRead, busy }: { onRead: (value: string) => vo
       const context = canvas.getContext('2d')
       if (!context) throw new Error()
       context.drawImage(image, 0, 0, canvas.width, canvas.height)
-      const value = await decoder.read(canvas, context, true)
+      const value = await decoder.read(canvas, context).finally(() => { canvas.width = 0 })
       if (photo.current !== decoder) return
       if (!value) throw new Error()
       if (!parseReceiptQr(value)) setError('Это не QR-код чека.')
@@ -255,6 +287,7 @@ export function ReceiptScanner({ onRead, busy }: { onRead: (value: string) => vo
       }
       setError('')
       setStatus('Открываем камеру…')
+      setLocked(false)
       setDeviceId('')
       setActive(undefined)
       setDevices([])
@@ -277,7 +310,7 @@ export function ReceiptScanner({ onRead, busy }: { onRead: (value: string) => vo
               y: 0.5 + (y - 0.5) * side / target.videoHeight,
             }] })
           }} />}
-        <div aria-hidden className="pointer-events-none absolute inset-[14%] rounded-xl border-2 border-background ring-1 ring-foreground" />
+        <div aria-hidden className={`pointer-events-none absolute inset-[14%] rounded-xl ring-1 ring-foreground ${locked ? 'border-4 border-success' : 'border-2 border-background'}`} />
       </div>
       {active && devices.length > 1 && <NativeSelect aria-label="Камера" value={active.track.getSettings().deviceId ?? deviceId}
         onChange={event => {
@@ -285,6 +318,7 @@ export function ReceiptScanner({ onRead, busy }: { onRead: (value: string) => vo
           setActive(undefined)
           setError('')
           setStatus('Переключаем камеру…')
+          setLocked(false)
         }}>
         {devices.map((device, index) => <option key={device.deviceId} value={device.deviceId}>
           {device.label || 'Камера ' + (index + 1)}

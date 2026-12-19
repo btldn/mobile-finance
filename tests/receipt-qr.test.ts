@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { prepareZXingModule } from 'zxing-wasm/reader'
 import { BarcodeFormat, QRCodeWriter } from '@zxing/library'
-import { scanReceipt } from '../lib/receipt-qr.ts'
+import { createCaptureGate, receiptCorners, scanReceipt } from '../lib/receipt-qr.ts'
 
 prepareZXingModule({ overrides: {
   wasmBinary: Uint8Array.from(readFileSync(new URL(import.meta.resolve('zxing-wasm/reader/zxing_reader.wasm')))).buffer,
@@ -36,8 +36,56 @@ test('reads an undamaged receipt without recovery', async () => {
   assert.equal(await scanReceipt({ frame: makeFrame(receipt), recover: false }), receipt)
 })
 
+test('requires a steady complete QR for each capture, including retries', () => {
+  const frame = makeFrame(receipt)
+  const corners = receiptCorners(frame)
+  assert.ok(corners)
+  const gate = createCaptureGate(frame.width)
+  assert.equal(gate(corners, 0), 'hold')
+  assert.equal(gate(corners, 110), 'hold')
+  const moved = corners.map(v => v + 16)
+  assert.equal(gate(moved, 220), 'hold')
+  assert.equal(gate(moved, 445), 'capture')
+  assert.equal(gate(moved, 550), 'hold')
+  assert.equal(gate(moved, 780), 'capture')
+  for (let i = 0; i < 8; i++) {
+    const clipped = corners.slice()
+    clipped[i] = i % 2 ? frame.height : 0
+    assert.equal(gate(corners, 1000), 'hold')
+    assert.equal(gate(clipped, 1230), 'search')
+  }
+  assert.equal(gate(corners, 1300), 'hold')
+  assert.equal(gate(undefined, 1530), 'search')
+  assert.equal(gate(corners, 1540), 'hold')
+  assert.equal(gate(corners, 2600), 'hold')
+})
+
+test('finds rotated codes and rejects blank and solid targets', () => {
+  const frame = makeFrame(receipt)
+  const { width, data } = frame
+  const side = width * 2
+  const rotated = new Uint8ClampedArray(side * side * 4).fill(255)
+  for (let y = 0; y < side; y++) {
+    for (let x = 0; x < side; x++) {
+      const col = Math.floor((x + y - side) / Math.SQRT2 + width / 2)
+      const row = Math.floor((y - x) / Math.SQRT2 + width / 2)
+      const offset = (y * side + x) * 4
+      if (col >= 0 && col < width && row >= 0 && row < width && !data[(row * width + col) * 4])
+        rotated.fill(0, offset, offset + 3)
+    }
+  }
+  const corners = receiptCorners({ data: rotated, width: side, height: side })
+  assert.ok(corners)
+  assert.ok(Math.abs(corners[0] - width) < 10)
+  data.fill(255)
+  assert.equal(receiptCorners(frame), undefined)
+  for (let y = 40; y < width - 40; y++) data.fill(0, (y * width + 40) * 4, (y * width + width - 40) * 4)
+  assert.equal(receiptCorners(frame), undefined)
+})
+
 test('recovers the receipt after a finder loses its center', async () => {
   const frame = makeFrame(receipt, true)
+  assert.ok(receiptCorners(frame))
   assert.equal(await scanReceipt({ frame, recover: false }), '')
   assert.equal(await scanReceipt({ frame, recover: true }), receipt)
 })

@@ -5,9 +5,13 @@ const wasm = new URL('../node_modules/zxing-wasm/dist/reader/zxing_reader.wasm',
 prepareZXingModule({ overrides: { locateFile: () => wasm.href } })
 
 self.onmessage = async ({ data }: MessageEvent<ScanRequest>) => {
+  let value: string | null = null
   try {
-    self.postMessage(await scanReceipt(data))
+    value = await scanReceipt(data)
   } catch {
-    self.postMessage(null)
+    // A null response requests the browser fallback.
+  } finally {
+    data.frame.data.fill(0)
   }
+  self.postMessage(value)
 }
