@@ -175,14 +175,17 @@ function payoutDate(budget: Budget, month: string, day: number) {
   return result
 }
 
+function monthlyNetPay({ salary, bonus, tax }: NonNullable<Budget['forecast']>) {
+  return Math.round((salary + bonus) * (10_000 - tax) / 10_000)
+}
+
 function salarySplit(forecast: NonNullable<Budget['forecast']>, month: string) {
   const { first, total } = workbookWorkdays.get(month) ?? workingDays(month, forecast.workdays)
   const netRate = BigInt(10_000 - forecast.tax)
-  const monthlyNet = Math.round((forecast.salary + forecast.bonus) * Number(netRate) / 10_000)
   const denominator = BigInt(total) * 10_000n
   const numerator = BigInt(forecast.salary) * BigInt(first) * netRate
   const advance = total ? Number((numerator + denominator / 2n) / denominator) : 0
-  return { advance, salary: monthlyNet - advance }
+  return { advance, salary: monthlyNetPay(forecast) - advance }
 }
 
 export function fixedExpenseTemplate(budget: Budget, categoryId: string) {
@@ -362,14 +365,13 @@ function compareEvents(first: { date: string; template: Template }, second: { da
 function basePlan(budget: Budget, month: string) {
   const { everyday, rent, utilities } = expensePlan(budget, month)
   const expenses = everyday + rent + utilities
-  const movements = { income: 0, savings: 0, reserve: 0 }
-  // Выплата следующего расчётного месяца может быть перенесена на этот месяц.
-  for (const { template, date } of [month, shiftMonth(month, 1)].flatMap((period) => plannedEventsForMonth(budget, period))) {
-    const { kind, amount } = template
-    if (date.startsWith(month) && (kind === 'income' || kind === 'savings' || kind === 'reserve')) movements[kind] += amount
-  }
-  const savings = budget.forecast?.savings ?? movements.savings
-  return { income: movements.income, expenses, everyday, savings, reserve: movements.reserve, spare: movements.income - expenses - savings }
+  // Переносы выплат влияют на календарь поступлений, но не на месячные лимиты.
+  const manualTotal = (kind: 'income' | 'savings' | 'reserve') =>
+    budget.templates.reduce((sum, template) => template.kind === kind ? sum + template.amount : sum, 0)
+  const income = budget.forecast ? monthlyNetPay(budget.forecast) : manualTotal('income')
+  const savings = budget.forecast?.savings ?? manualTotal('savings')
+  const reserve = budget.forecast ? rent : manualTotal('reserve')
+  return { income, expenses, everyday, savings, reserve, spare: income - expenses - savings }
 }
 
 function planForMonth(budget: Budget, month: string) {

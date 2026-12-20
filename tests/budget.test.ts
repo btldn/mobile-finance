@@ -200,7 +200,7 @@ test('Досрочная зарплата из выписки открывает
   }
 })
 
-test('automatic pay uses the earning month and tracks early salary in the calendar month it arrives', () => {
+test('early salary moves calendar receipts but leaves both monthly budgets unchanged', () => {
   const budget = structuredClone(initialBudget)
   budget.forecast = {
     salary: 1_000_001, bonus: 100_001, tax: 1300, savings: 0,
@@ -214,9 +214,14 @@ test('automatic pay uses the earning month and tracks early salary in the calend
   assert.equal(event('2026-12', 'advance').date, '2026-12-18')
   assert.equal(event('2027-01', 'salary').date, '2026-12-30')
   assert.equal(event('2027-01', 'reserve-first').date, '2026-12-30')
-  assert.deepEqual(payoutPeriod(budget, '2026-12-31'), { start: '2026-12-30', end: '2027-01-20', limit: 145_000 })
-  assert.equal(monthlyPlan(budget, '2027-01')?.income, 290_000)
-  assert.equal(monthlyPlan(budget, '2026-12')?.income, 957_002 + event('2026-12', 'salary').template.amount)
+  assert.deepEqual(payoutPeriod(budget, '2026-12-31'), { start: '2026-12-30', end: '2027-01-20', limit: 478_501 })
+  const other = budget.categories.find(c => c.id === 'other')!
+  for (const month of ['2026-12', '2027-01']) {
+    assert.equal(monthlyPlan(budget, month)?.income, 957_002)
+    assert.equal(categoryTotals(budget, other, month).limit, month === '2027-01' ? 956_901 : 957_002)
+  }
+  budget.startDate = '2026-12-01'
+  assert.equal(budgetHistory(budget, '2026-12-31').payoutPlan.income, 957_002 + event('2026-12', 'salary').template.amount)
 })
 
 test('automatic pay uses the six workbook months before returning to the edited weekday calendar', () => {
@@ -252,7 +257,7 @@ test('automatic category overrides drive payment, reserve, and both period limit
   assert.equal(budgetSchema.safeParse({ ...budget, forecast: { ...budget.forecast, tax: 10_001 } }).success, false)
 })
 
-test('monthly comparison uses scheduled dates for the plan and operation dates for actuals', () => {
+test('monthly comparison uses one net salary for the plan and operation dates for actuals', () => {
   const budget = structuredClone(initialBudget)
   budget.forecast = { salary: 300_000, bonus: 0, tax: 0, savings: 10_000,
     workdays: { '2027-01-01': false, '2027-01-04': false, '2027-01-05': false } }
@@ -271,14 +276,26 @@ test('monthly comparison uses scheduled dates for the plan and operation dates f
   ]
   const today = '2027-01-29'
   assert.deepEqual(monthlyComparison(budget, '2027-01', today), {
-    plan: { income: 100_000, expenses: 90_000, everyday: 30_000, savings: 10_000, reserve: 25_000, spare: 0 },
+    plan: { income: 300_000, expenses: 290_000, everyday: 230_000, savings: 10_000, reserve: 50_000, spare: 0 },
     actual: { income: 120_000, expenses: 78_000, everyday: 15_000, savings: 6_000, reserve: 25_000, spare: 36_000 },
   })
   assert.equal(monthlyComparison(budget, '2026-12', today).actual, null)
   budget.operations[0] = { ...salary, date: '2026-12-31', amount: 91_000 }
   assert.equal(monthlyComparison(budget, '2026-12', today).actual?.income, 91_000)
   assert.equal(monthlyComparison(budget, '2027-01', today).actual?.income, 30_000)
-  assert.equal(monthlyComparison(budget, '2027-01', today).plan.income, 100_000)
+  assert.equal(monthlyComparison(budget, '2027-01', today).plan.income, 300_000)
+})
+
+test('manual limits count salary and advance once even across the new year', () => {
+  const budget = structuredClone(initialBudget)
+  budget.templates.find(t => t.id === 'salary')!.amount = 60_000
+  budget.templates.find(t => t.id === 'advance')!.amount = 40_000
+  budget.templates.find(t => t.id === 'savings-first')!.amount = 10_000
+  const other = budget.categories.find(c => c.id === 'other')!
+  for (const month of ['2026-12', '2027-01']) {
+    budget.monthlyLimits[month] = { food: 30_000, housing: 20_000 }
+    assert.equal(categoryTotals(budget, other, month).limit, 40_000)
+  }
 })
 
 test('monthly comparison includes manual bills once and respects category overrides', () => {

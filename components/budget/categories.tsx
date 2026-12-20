@@ -112,7 +112,7 @@ export function Categories({ budget, month, setMonth, today, planDate, editable,
             <Progress value={totals.spent} max={totals.limit} aria-label="Использованный лимит по всем категориям"
               aria-valuetext={`${money(totals.spent)} из ${money(totals.limit)}`} />
           </div>
-          {comparison.plan.spare < 0 && <p className="pt-3 text-sm font-medium text-destructive">Дефицит по плану · {money(-comparison.plan.spare)}</p>}
+          {comparison.plan.spare < 0 && <p role="status" className="pt-3 text-sm font-medium text-destructive">Лимиты и накопления превышают месячный доход на {money(-comparison.plan.spare)}. Лимит «Прочего» — 0 ₽.</p>}
           <ul className="divide-y divide-border">
             {rows.map(({ category, total }) => <CategoryRow key={category.id} category={category} total={total}
               editable={editable && !selected} onEdit={() => { setError(''); setSelected(category) }} />)}
@@ -132,7 +132,7 @@ export function Categories({ budget, month, setMonth, today, planDate, editable,
             </>}
             <fieldset disabled={deleting || !editable} className={deleting ? 'hidden' : 'grid min-w-0 gap-4'}>
             <Field label="Название"><Input name="name" defaultValue={category?.name} maxLength={80} required disabled={!editable} /></Field>
-            {automatic ? <p className="text-sm text-muted-foreground">Лимит за {formatMonth(month)} · {money(categoryTotals(budget, category, month).limit)}. Сюда автоматически попадает остаток планового дохода после накоплений, платежей и остальных лимитов.</p>
+            {automatic ? <p className="text-sm text-muted-foreground">Лимит за {formatMonth(month)} · {money(categoryTotals(budget, category, month).limit)}. Из зарплаты за месяц на руки вычитаются накопления и лимиты остальных категорий. Переносы выплат на лимит не влияют.</p>
               : <div className="grid gap-4 sm:grid-cols-2">
               {fixed ? <p className="self-center text-sm text-muted-foreground">Обычный лимит задан в «Платежи и накопления» · <strong>{money(fixed.amount)}</strong></p>
                 : <Field label="Обычный лимит, ₽"><MoneyInput name="defaultLimit" amount={category?.limit} disabled={!editable} /></Field>}
