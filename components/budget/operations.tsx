@@ -332,11 +332,12 @@ export function OperationForm({ budget, operation, exists, editable, busy, today
               kind === 'reserve' ? 'bg-reserve-surface' : 'bg-savings-surface')}>
             {kindLabels[kind]}<strong className="wrap-anywhere text-xl tabular-nums">{money(confirmedAmount)}</strong>
           </div>
-          <Field>
+          <Field className="grid-cols-1">
             <FieldLabel id={`${formId}-date-label`} htmlFor={`${formId}-date`}>Дата</FieldLabel>
             {desktop ? <OperationDatePicker id={`${formId}-date`} labelId={`${formId}-date-label`}
               value={date} today={today} disabled={!editable} onChange={setDate} />
               : <Input id={`${formId}-date`} type="date" name="date" min={earliestDate} max={today}
+                className="h-11 max-w-full appearance-none [&::-webkit-date-and-time-value]:text-left"
                 value={date} onChange={(event) => setDate(event.target.value)} required disabled={!editable} />}
           </Field>
           {isExpense(kind) && <Field>

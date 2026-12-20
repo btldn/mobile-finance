@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useEffectEvent, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useState } from 'react'
 import type { ReceiptLink } from '@/lib/receipt-qr-link'
 import { ScanLine } from 'lucide-react'
 import { ReceiptSkeleton } from './loading'
@@ -55,13 +55,13 @@ function nameOf(id: string, catalog: Classification) {
   return id === NONFOOD ? 'Не еда' : id === REVIEW ? 'Требует проверки' : catalog.types.find((type) => type.id === id)?.name ?? 'Требует проверки'
 }
 
-function TypeSelect({ value, catalog, onChange, disabled, label }: {
-  value: string; catalog: Classification; onChange: (value: string) => void; disabled?: boolean; label: string
+function TypeSelect({ value, types, onChange, disabled, label }: {
+  value: string; types: Classification['types']; onChange: (value: string) => void; disabled?: boolean; label: string
 }) {
   return <NativeSelect value={value} aria-label={label} disabled={disabled}
     onChange={(event) => onChange(event.target.value)}>
     <option value={REVIEW}>Требует проверки</option><option value={NONFOOD}>Не еда</option>
-    {catalog.types.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+    {types.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
   </NativeSelect>
 }
 
@@ -126,6 +126,7 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
 
   const monthData = months[month]
   const catalog = monthData?.catalog
+  const sortedTypes = useMemo(() => [...(catalog?.types ?? [])].sort((a, b) => a.name.localeCompare(b.name, 'ru')), [catalog?.types])
   const entries = monthData?.entries ?? []
   const selected = entries.find((entry) => entry.receipt.id === detail || entry.operationId === openOperationId)
   const canWrite = Boolean(editable && catalog && !busy && monthData?.revision === revision)
@@ -275,17 +276,17 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
     </>}
     <ResponsiveDialog open={scan} onClose={() => { setScan(false); setError('') }} busy={busy}
       title={preview ? 'Проверь чек' : 'Сканировать чек'}>
-      {preview && catalog ? <div className="grid gap-3">
+      {preview && catalog ? <div className="grid grid-cols-1 gap-3 wrap-anywhere">
         <p>{preview.receipt.store} · <ReceiptDate date={preview.receipt.date} /> · <strong>{money(preview.receipt.total)}</strong></p>
         <div className="divide-y divide-border">
-          {preview.receipt.items.map((item, index) => <div key={index} className="grid gap-1 py-2">
+          {preview.receipt.items.map((item, index) => <div key={index} className="grid grid-cols-1 gap-1 py-2">
             <p>{item.name} · {money(item.sum)}</p>
             <p className="text-sm text-muted-foreground">{quantity.format(item.quantity)} × {money(item.price)}</p>
-            <TypeSelect value={picked[index]} catalog={catalog} disabled={busy} label={'Тип · ' + item.name}
+            <TypeSelect value={picked[index]} types={sortedTypes} disabled={busy} label={'Тип · ' + item.name}
               onChange={(type) => assignType(preview.receipt, index, type)} />
           </div>)}
         </div>
-        {matchingOperations.length > 0 && <label className="grid gap-1">Связать с расходом
+        {matchingOperations.length > 0 && <label className="grid grid-cols-1 gap-1">Связать с расходом
           <NativeSelect disabled={busy} value={validChoice ? operationId || 'new:' : ''} onChange={(event) =>
             setOperationId(event.target.value === 'new:' ? '' : event.target.value)}>
             <option value="" disabled>Выбери расход</option>
@@ -308,7 +309,7 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
       {scan && error && <p role="alert" className="mt-2 text-destructive">{error}</p>}
     </ResponsiveDialog>
     <ResponsiveDialog open={Boolean(selected && catalog)} onClose={closeDetail} busy={busy} title={selected?.receipt.store ?? 'Чек'}>
-      {selected && catalog && <div className="grid gap-3">
+      {selected && catalog && <div className="grid grid-cols-1 gap-3 wrap-anywhere">
         <p><ReceiptDate date={selected.receipt.date} /> · {selected.receipt.time} · <strong>{money(selected.receipt.total)}</strong></p>
         <p className="text-sm text-muted-foreground">
           Продукты · {money(totalFood({ entries: [selected], catalog, linkedOperationIds: [], revision }) ?? 0)}
@@ -316,9 +317,9 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
           {selected.types.includes(REVIEW) && ' · Есть позиции для проверки'}
         </p>
         {editing ? <div className="divide-y divide-border">
-          {selected.receipt.items.map((item, index) => <div key={index} className="grid gap-1 py-2">
+          {selected.receipt.items.map((item, index) => <div key={index} className="grid grid-cols-1 gap-1 py-2">
             <p>{item.name} · {money(item.sum)}</p>
-            <TypeSelect value={picked[index]} catalog={catalog} disabled={busy} label={'Тип · ' + item.name}
+            <TypeSelect value={picked[index]} types={sortedTypes} disabled={busy} label={'Тип · ' + item.name}
               onChange={(type) => assignType(selected.receipt, index, type)} />
           </div>)}
         </div> : <div className="divide-y divide-border">
