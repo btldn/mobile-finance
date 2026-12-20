@@ -492,13 +492,30 @@ export function dashboard(budget: Budget, today: string) {
     events.find((event) => event.month === income.month && event.template.id === id)!)
   const rents = events.filter(({ template, date }) =>
     template.kind === 'rent' && date >= period.start && date < period.end)
-  const actions = [...allocations, ...rents].filter(({ operation, template }) => operation || template.amount > 0)
+  const planned = [...allocations, ...rents].filter(({ operation, template }) => operation || template.amount > 0)
+  // Будущая аренда уже уменьшает доступную сумму, но пока не требует действия.
+  const actions = planned.filter(({ template, date, operation }) => template.kind !== 'rent' || date <= today || operation)
   const pending = actions.filter(({ operation, skipped }) => !operation && !skipped)
+  // Не создаём долги за месяцы, в которых пользователь ещё не вёл учёт.
+  const trackedMonths = new Set<string>()
+  const paidMonths = new Set<string>()
+  for (const { event, kind, date } of budget.operations) {
+    if (kind === 'rent') paidMonths.add(event?.month ?? date.slice(0, 7))
+    if (event && (event.templateId === 'advance' || event.templateId === 'reserve-second')) trackedMonths.add(event.month)
+  }
+  for (const pastMonth of [...trackedMonths].sort()) {
+    if (paidMonths.has(pastMonth) || pastMonth > period.start.slice(0, 7)) continue
+    const rent = plannedEventsForMonth(budget, pastMonth).find(event => event.template.kind === 'rent')
+    if (rent && rent.date < period.start && rent.date >= (budget.startDate ?? '') && rent.template.amount > 0) {
+      pending.push({ ...rent, operation: undefined, skipped: false })
+    }
+  }
   const optional = allocations.filter(({ operation, template, skipped }) => !operation && !template.amount && !skipped)
-  const distributed = !!income.operation && (actions.length > 0 || !!income.operation.event?.skipSavings) && !pending.length
+  const distributed = !!income.operation && (planned.length > 0 || !!income.operation.event?.skipSavings) && !pending.length
   let afterBills = balances.spendable
   let projectedReserve = balances.reserved
-  for (const { template } of pending) {
+  for (const { template, operation, skipped } of planned) {
+    if (operation || skipped) continue
     if (template.kind === 'reserve') projectedReserve += template.amount
     const covered = template.kind === 'rent' ? Math.min(projectedReserve, template.amount) : 0
     projectedReserve -= covered

@@ -72,7 +72,7 @@ test('empty payout plan offers manual actions instead of marking salary distribu
 test('the first pending action advances after each confirmed payment', () => {
   for (const [date, steps] of [
     ['2027-01-05', ['salary', 'reserve-first', 'savings-first', 'utilities']],
-    ['2027-01-20', ['advance', 'reserve-second', 'savings-second', 'rent']],
+    ['2027-01-20', ['advance', 'reserve-second', 'savings-second']],
   ] as const) {
     const budget = structuredClone(initialBudget)
     for (const template of budget.templates) template.amount = 10000
@@ -109,7 +109,7 @@ test('salary checklist survives a late start and accepts transfers in any order 
   assert.equal(dashboard(budget, date).distributed, true)
   assert.equal(dashboard(budget, date).available, 34000)
   const advance = dashboard(budget, '2027-01-20')
-  assert.deepEqual(advance.pending.map(e => e.template.amount), [10001, 3001, 20001])
+  assert.deepEqual(advance.pending.map(e => e.template.amount), [10001, 3001])
   assert.equal(advance.plannedCommitments, 13002)
 })
 
@@ -136,6 +136,28 @@ test('one February purchase reduces the January payout period and the February c
   assert.equal(summary.plannedCommitments, 0)
   assert.deepEqual(categoryTotals(budget, budget.categories[0], '2027-02'), { limit: 14000, spent: 3000, remaining: 11000 })
   assert.equal(categoryTotals(budget, budget.categories[0], '2027-01').spent, 2000)
+})
+
+test('rent is budgeted immediately but only requested from its due date until paid', () => {
+  const budget = structuredClone(initialBudget)
+  budget.templates.find(t => t.id === 'rent')!.amount = 14000
+  budget.operations.push({ id: 'advance', date: '2027-01-20', amount: 30000, kind: 'income', note: '',
+    event: { templateId: 'advance', month: '2027-01' } })
+  const before = dashboard(budget, '2027-01-28')
+  assert.equal(before.distributed, true)
+  assert.deepEqual(before.pending, [])
+  assert.equal(before.available, 16000)
+  for (const day of ['2027-01-29', '2027-01-30', '2027-02-05']) {
+    const due = dashboard(budget, day)
+    assert.equal(due.distributed, false)
+    assert.deepEqual(due.pending.map(e => e.template.id), ['rent'])
+  }
+  budget.operations.push({ id: 'paid', date: '2027-01-29', amount: 14000, kind: 'rent', categoryId: 'housing', note: '',
+    event: { templateId: 'rent', month: '2027-01' } })
+  assert.equal(dashboard(budget, '2027-01-29').distributed, true)
+  assert.deepEqual(dashboard(budget, '2027-02-05').pending, [])
+  assert.deepEqual(dashboard(budget, '2027-02-27').pending, [])
+  assert.equal(dashboard(budget, '2027-02-28').pending[0].template.id, 'rent')
 })
 
 test('planned reserve and rent commit cash once, and paid rent consumes reserve first', () => {

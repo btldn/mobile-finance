@@ -87,7 +87,7 @@ export function Dashboard({ receiptOperationIds, onOpenReceipt, budget, today, m
   const { income, group, nextPayoutName, actions, pending, optional, distributed } = summary
   const completed = [income, ...actions].filter(({ operation }) => operation)
   const allocating = !!income.operation && !distributed
-  const emptyPlan = allocating && !actions.length
+  const emptyPlan = allocating && !actions.length && !pending.length
   const payoutLabel = group.id === 'salary' ? 'Записать зарплату' : 'Записать аванс'
   const checklist = emptyPlan ? optional : pending
   const current = allocating ? checklist[0] : income
