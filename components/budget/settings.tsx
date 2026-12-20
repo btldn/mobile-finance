@@ -229,6 +229,22 @@ export function Settings({ receiptOperationIds, section, direction, heading, onO
   }
 
   if (!section) return <div key="menu" className="grid gap-6" data-screen-direction={direction}>
+    <Card className="p-4">
+      <label className="flex flex-wrap items-center justify-between gap-3">
+        <span className="text-base font-semibold">Тема</span>
+        <select className={`${controlClass} max-w-44`}
+          defaultValue={typeof document === 'undefined' ? 'system' : document.documentElement.dataset.preference}
+          onChange={({ target }) => {
+            document.documentElement.dataset.preference = target.value
+            writeLocal('budget-theme', target.value)
+            window.dispatchEvent(new Event('budget-theme'))
+          }}>
+          <option value="system">Как в системе</option>
+          <option value="light">Светлая</option>
+          <option value="dark">Тёмная</option>
+        </select>
+      </label>
+    </Card>
     {groups.map(({ title, items }) => <section key={title} className="grid gap-2">
       <h2 className="px-1 text-xl font-bold tracking-tight">{title}</h2>
       <Card className="px-2 py-1">

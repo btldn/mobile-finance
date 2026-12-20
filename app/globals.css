@@ -30,6 +30,32 @@
   --radius: 0.8125rem;
 }
 
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --background: #131519;
+  --foreground: #f1f3f7;
+  --card: #1e2128;
+  --primary: #e2edff;
+  --primary-hover: #c6dcfa;
+  --primary-foreground: #132337;
+  --accent: #304c69;
+  --accent-foreground: #e1efff;
+  --amount-surface: #233f59;
+  --savings-surface: #39304f;
+  --reserve-surface: #1d4037;
+  --expense-surface: #473226;
+  --muted: #131519;
+  --muted-foreground: #bcc4d0;
+  --border: #383e48;
+  --input: #777f8d;
+  --warning: #ffcf7e;
+  --warning-surface: #44351f;
+  --success: #76e4aa;
+  --success-surface: #193b30;
+  --destructive: #ff969f;
+  --destructive-foreground: #380c14;
+}
+
 @theme inline {
   --color-warning: var(--warning);
   --color-warning-surface: var(--warning-surface);
@@ -83,7 +109,7 @@ button:not(:disabled) { cursor: pointer; }
 @media (min-width: 64rem) {
   .app-shell { grid-template-columns: 15rem minmax(0, 1fr); }
   .dashboard-balance {
-    background-image: linear-gradient(115deg, transparent, rgb(255 255 255 / 30%));
+    background-image: linear-gradient(115deg, transparent, color-mix(in srgb, var(--card) 30%, transparent));
   }
 }
 .app-main {
@@ -129,6 +155,15 @@ button:not(:disabled) { cursor: pointer; }
   --lg-segment-thumb: var(--accent);
   --lg-segment-lens: color-mix(in srgb, var(--amount-surface) 45%, transparent);
   box-shadow: 0 2px 8px rgb(22 46 72 / 8%);
+}
+[data-theme="dark"] :is(.bottom-nav .nav-glass.lg-glass, .month-glass.lg-glass) {
+  --lg-glass: color-mix(in srgb, var(--card) 90%, transparent);
+  background-image: linear-gradient(165deg, rgb(255 255 255 / 6%), transparent 50%);
+  box-shadow: inset 0 0 0 1px var(--border), 0 6px 20px rgb(0 0 0 / 30%);
+}
+[data-theme="dark"] .nav-indicator {
+  background: var(--accent);
+  box-shadow: inset 0 1px 1px rgb(255 255 255 / 12%);
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   .bottom-nav .nav-glass.lg-glass, .month-glass.lg-glass { background: var(--card); }

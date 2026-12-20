@@ -16,6 +16,32 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = { width: 'device-width', initialScale: 1, viewportFit: 'cover', themeColor: '#ffffff' }
 
+// Apply the saved palette before the browser paints the app.
+const themeScript = `
+  (() => {
+    const root = document.documentElement
+    const system = matchMedia('(prefers-color-scheme: dark)')
+    const bar = document.querySelector('meta[name="theme-color"]')
+    function apply() {
+      const mode = root.dataset.preference
+      const dark = mode === 'dark' || (mode !== 'light' && system.matches)
+      root.dataset.theme = dark ? 'dark' : 'light'
+      if (bar) bar.content = dark ? '#131519' : '#ffffff'
+    }
+    try {
+      root.dataset.preference = localStorage.getItem('budget-theme') || 'system'
+    } catch {}
+    apply()
+    system.addEventListener('change', apply)
+    window.addEventListener('budget-theme', apply)
+  })()
+`
+
 export default function RootLayout({ children }: { children: ReactNode }) {
-  return <html lang="ru" className={`${inter.variable} ${geistMono.variable} font-sans antialiased`}><body>{children}</body></html>
+  return <html lang="ru" suppressHydrationWarning className={`${inter.variable} ${geistMono.variable} font-sans antialiased`}>
+    <body>
+      <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+      {children}
+    </body>
+  </html>
 }
