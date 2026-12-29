@@ -339,6 +339,8 @@ export function OperationForm({ budget, operation, exists, editable, busy, today
 }) {
   const [kind, setKind] = useState(operation.kind)
   const [date, setDate] = useState(operation.date)
+  const dateError = !date || date < earliestDate || date > today
+    ? 'Выбери дату операции от 1 января 1900 года до сегодня.' : ''
   const [categoryId, setCategoryId] = useState(() => defaultCategoryFor(operation.kind))
   const [confirmedAmount, setConfirmedAmount] = useState(operation.amount)
   const [amountText, setAmountText] = useState(() =>
@@ -381,11 +383,14 @@ export function OperationForm({ budget, operation, exists, editable, busy, today
       const amount = parseMoney(String(form.get('amount')))
       if (!amount) throw new Error('Сумма операции должна быть больше нуля.')
       if (step === 1) {
+        if (dateError) {
+          document.getElementById(`${formId}-date`)?.focus()
+          return
+        }
         setConfirmedAmount(amount)
         goToStep(2)
         return
       }
-      if (!date || date < earliestDate || date > today) throw new Error('Выбери дату операции от 1 января 1900 года до сегодня.')
       if (isExpense(kind) && !budget.categories.some(({ id }) => id === categoryId)) throw new Error('Выбери категорию операции.')
       await onSave({ ...operation, amount, kind, date, note: String(form.get('note')).trim(),
         categoryId: isExpense(kind) ? categoryId : undefined })
@@ -412,8 +417,18 @@ export function OperationForm({ budget, operation, exists, editable, busy, today
       <div className="-mx-1 overflow-hidden px-1 py-1">
         <div className={step === 1 ? 'operation-step grid gap-4' : 'hidden'} data-direction={returned ? 'back' : undefined}>
           <h3 ref={step === 1 ? stepHeading : undefined} tabIndex={-1} className="sr-only">
-            Шаг 1 из 2 · Тип и сумма
+            Шаг 1 из 2 · Дата, тип и сумма
           </h3>
+          <Field className="grid-cols-1">
+            <FieldLabel id={`${formId}-date-label`} htmlFor={`${formId}-date`}>Дата</FieldLabel>
+            {desktop ? <OperationDatePicker id={`${formId}-date`} labelId={`${formId}-date-label`}
+              value={date} today={today} disabled={!editable} onChange={setDate} />
+              : <Input id={`${formId}-date`} type="date" name="date" min={earliestDate} max={today}
+                className="h-11 max-w-full appearance-none [&::-webkit-date-and-time-value]:text-left"
+                aria-invalid={!!dateError || undefined} aria-describedby={dateError ? `${formId}-date-error` : undefined}
+                value={date} onChange={(event) => setDate(event.target.value)} required disabled={!editable} />}
+            {dateError && <FieldError id={`${formId}-date-error`}>{dateError}</FieldError>}
+          </Field>
           <Field>
             <FieldLabel htmlFor={`${formId}-kind`}>Тип</FieldLabel>
             <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2">
@@ -428,13 +443,21 @@ export function OperationForm({ budget, operation, exists, editable, busy, today
           </Field>
           <Field>
             <FieldLabel htmlFor={`${formId}-amount`}>Сумма, ₽</FieldLabel>
-            <MoneyInput id={`${formId}-amount`} name="amount" value={amountText} maxLength={undefined}
-              onChange={({ currentTarget: { value } }) => {
+            <MoneyInput id={`${formId}-amount`} name="amount" value={amountText || (kind === 'expense' ? '0' : '')} maxLength={undefined}
+              onChange={({ currentTarget }) => {
+                let value = currentTarget.value
+                if (kind === 'expense') {
+                  // При вводе слева от единственного нуля убираем его справа от курсора.
+                  if ((!amountText || amountText === '0') && currentTarget.selectionStart === value.length - 1 && value.endsWith('0')) {
+                    value = value.slice(0, -1)
+                  }
+                  value = value.replace(/^0+(?=\d)/, '').replace(/^[.,]/, '0$&')
+                }
                 if (value.length > 12 || !/^\d*(?:[.,]\d{0,2})?$/.test(value)) return
                 setAmountText(value)
                 setError('')
               }}
-              placeholder="0" disabled={!editable}
+              placeholder={kind === 'expense' ? undefined : '0'} disabled={!editable}
               aria-invalid={!!amountError || undefined} aria-describedby={amountError ? `${formId}-amount-error` : undefined}
               className="h-16 text-center text-2xl font-bold aria-invalid:border-destructive md:text-2xl" />
             {amountError && <FieldError id={`${formId}-amount-error`}>{amountError}</FieldError>}
@@ -447,16 +470,9 @@ export function OperationForm({ budget, operation, exists, editable, busy, today
           <div className={cn('flex flex-wrap items-center justify-between gap-2 rounded-2xl p-4 text-sm',
             isExpense(kind) ? 'bg-expense-surface' : kind === 'income' ? 'bg-amount-surface' :
               kind === 'reserve' ? 'bg-reserve-surface' : 'bg-savings-surface')}>
-            {kindLabels[kind]}<strong className="wrap-anywhere text-xl tabular-nums">{money(confirmedAmount)}</strong>
+            <div>{kindLabels[kind]}{!dateError && <time className="block text-xs" dateTime={date}>{formatDay(date)}</time>}</div>
+            <strong className="wrap-anywhere text-xl tabular-nums">{money(confirmedAmount)}</strong>
           </div>
-          <Field className="grid-cols-1">
-            <FieldLabel id={`${formId}-date-label`} htmlFor={`${formId}-date`}>Дата</FieldLabel>
-            {desktop ? <OperationDatePicker id={`${formId}-date`} labelId={`${formId}-date-label`}
-              value={date} today={today} disabled={!editable} onChange={setDate} />
-              : <Input id={`${formId}-date`} type="date" name="date" min={earliestDate} max={today}
-                className="h-11 max-w-full appearance-none [&::-webkit-date-and-time-value]:text-left"
-                value={date} onChange={(event) => setDate(event.target.value)} required disabled={!editable} />}
-          </Field>
           {isExpense(kind) && <Field>
             <FieldLabel htmlFor={`${formId}-category`}>Категория</FieldLabel>
             <OperationSelect desktop={desktop} id={`${formId}-category`} name="category" value={categoryId}

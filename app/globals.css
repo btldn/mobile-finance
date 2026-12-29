@@ -22,7 +22,7 @@
   --muted: #f5f5f8;
   --muted-foreground: #555563;
   --border: #e4e4eb;
-  --input: #898995;
+  --input: #f5f5f3;
   --ring: var(--primary);
   --warning: #975100;
   --warning-surface: #fff0cc;
@@ -57,7 +57,7 @@
   --muted: #131519;
   --muted-foreground: #bcc4d0;
   --border: #383e48;
-  --input: #777f8d;
+  --input: #2b2f37;
   --warning: #ffcf7e;
   --warning-surface: #44351f;
   --success: #76e4aa;
