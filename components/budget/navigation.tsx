@@ -1,6 +1,6 @@
 import { Glass } from 'glisse'
 import { ChevronLeft, ChevronRight, House, List, Wallet, PieChart, Settings, Utensils } from 'lucide-react'
-import type { ReactNode, Ref } from 'react'
+import { startTransition, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import { Button } from '@/components/ui/button'
 import { formatMonth, shiftMonth } from '@/lib/budget'
 import { cn } from '@/lib/utils'
@@ -86,12 +86,93 @@ export function BottomNav({ active, onChange, indicatorRef }: {
   </nav>
 }
 
-export function MonthPicker({ month, onChange }: { month: string; onChange: (month: string) => void }) {
-  return <Glass className="month-glass mx-auto inline-flex items-center gap-1 rounded-full">
+export function useMonthTransition(month: string, setMonth: (next: string) => void, ready = true, reset?: () => void) {
+  const [turn, setTurn] = useState<{
+    from: string; to: string; visible: string; exitAt: number
+    phase: 'exit' | 'waiting' | 'enter'; placeholder?: boolean
+  }>()
+  const region = useRef<HTMLDivElement>(null)
+  const heights = useRef(new Map<HTMLElement, number>())
+  const blocks = () => Array.from(region.current?.querySelectorAll<HTMLElement>('.month-height') ?? [])
+  const onSwap = useEffectEvent(() => reset?.())
+  const current = turn?.to ?? month
+  const leaving = turn && turn.phase !== 'enter'
+  function changeMonth(next: string) {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setTurn(undefined)
+      reset?.()
+      setMonth(next)
+      return
+    }
+    heights.current = new Map(blocks().map(block => [block, block.getBoundingClientRect().height]))
+    setTurn({ from: current, to: next, visible: leaving ? turn.visible : month, phase: 'exit',
+      exitAt: performance.now() + 140, placeholder: leaving && turn.placeholder })
+    startTransition(() => setMonth(next))
+  }
+  useEffect(() => {
+    if (!turn) return
+    if (turn.phase === 'enter') {
+      const timer = setTimeout(() => setTurn(undefined), 320)
+      return () => clearTimeout(timer)
+    }
+    if (turn.phase === 'waiting' && (month !== turn.to || !ready)) return
+    const timer = setTimeout(() => {
+      if (month !== turn.to || !ready) {
+        setTurn({ ...turn, phase: 'waiting', placeholder: true })
+        return
+      }
+      onSwap()
+      setTurn({ ...turn, phase: 'enter' })
+    }, Math.max(0, turn.exitAt - performance.now()))
+    return () => clearTimeout(timer)
+  }, [turn, month, ready])
+  useLayoutEffect(() => {
+    if (!turn || turn.phase === 'exit') return
+    const elements = blocks()
+    const sizes = elements.map(element => element.getBoundingClientRect().height)
+    const animations = elements.map((element, index) => {
+      const before = heights.current.get(element)
+      const after = sizes[index]
+      heights.current.set(element, after)
+      if (before === undefined || before === after) return
+      return element.animate([{ height: before + 'px' }, { height: after + 'px' }],
+        { duration: 300, easing: 'ease-in-out' })
+    })
+    return () => animations.forEach(animation => animation?.cancel())
+  }, [turn])
+
+  return {
+    picker: { month: current, previousMonth: turn?.from ?? current, onChange: changeMonth },
+    region: { ref: region, 'data-month-phase': turn?.phase,
+      'data-month-direction': turn && (turn.to > turn.from ? 'next' : 'prev') },
+    visibleMonth: leaving ? turn.visible : month,
+    leaving: !!leaving,
+    phase: turn?.phase,
+    placeholder: turn?.placeholder,
+  }
+}
+
+export function MonthPicker({ month, onChange, previousMonth, large = false }: {
+  month: string; onChange: (month: string) => void; previousMonth?: string; large?: boolean
+}) {
+  const Label = large ? 'h2' : 'span'
+  const controls = <>
     <Button variant="ghost" size="icon" aria-label="Предыдущий месяц" disabled={month <= '1900-01'}
       onClick={() => onChange(shiftMonth(month, -1))}><ChevronLeft /></Button>
-    <span className="min-w-25 text-center text-sm font-semibold first-letter:uppercase" aria-live="polite">{formatMonth(month)}</span>
+    <Label className={cn('relative min-w-0 overflow-hidden text-center whitespace-nowrap',
+      large ? 'month-heading font-bold tracking-tight' : 'min-w-25 text-sm font-semibold')}
+      style={previousMonth ? { width: large ? '16.5rem' : '8.5rem' } : undefined} aria-live="polite" aria-atomic="true">
+      <span key={month} className="block first-letter:uppercase"
+        data-month-slide={previousMonth && previousMonth !== month ? (month > previousMonth ? 'next' : 'prev') : undefined}>
+        {formatMonth(month)}
+      </span>
+      {previousMonth && previousMonth !== month && <span key={previousMonth} aria-hidden
+        className="absolute inset-0 opacity-0 first-letter:uppercase"
+        data-month-slide={month > previousMonth ? 'exit-left' : 'exit-right'}>{formatMonth(previousMonth)}</span>}
+    </Label>
     <Button variant="ghost" size="icon" aria-label="Следующий месяц" disabled={month >= '2199-12'}
       onClick={() => onChange(shiftMonth(month, 1))}><ChevronRight /></Button>
-  </Glass>
+  </>
+  return large ? <div className="flex w-full min-w-0 items-center gap-1">{controls}</div>
+    : <Glass className="month-glass mx-auto inline-flex items-center gap-1 rounded-full">{controls}</Glass>
 }

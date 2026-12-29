@@ -10,9 +10,9 @@ import { canDeleteCategory, deleteCategory, iconLabels, budgetHistory, categoryT
 import { createId } from '@/lib/client'
 import { cn } from '@/lib/utils'
 import { Field, MoneyInput, Notice, Select } from './controls'
-import { MonthPicker } from './navigation'
+import { MonthPicker, useMonthTransition } from './navigation'
 
-export function Categories({ budget, month, setMonth, today, planDate, editable, busy, onSave }: {
+export function Categories({ budget, month: selectedMonth, setMonth, today, planDate, editable, busy, onSave }: {
   budget: Budget
   month: string
   setMonth: (month: string) => void
@@ -28,6 +28,8 @@ export function Categories({ budget, month, setMonth, today, planDate, editable,
   const reportHeading = useRef<HTMLHeadingElement>(null)
   const [deleting, setDeleting] = useState(false)
   const { categories } = budget
+  const transition = useMonthTransition(selectedMonth, changeMonth)
+  const month = transition.visibleMonth
   const comparison = view === 'month' ? monthlyComparison(budget, month, today) : null
   const monthEnd = scheduledDate(month, 31)
   const rows = categories.map((category) => ({ category, total: categoryTotals(budget, category, month) }))
@@ -90,35 +92,39 @@ export function Categories({ budget, month, setMonth, today, planDate, editable,
     <SegmentedControl<'month' | 'all'> label="Период отчёта" value={view} onChange={setView}
       options={[['month', 'Месяц'], ['all', 'Все месяцы']]} />
     {!comparison ? <BudgetHistory budget={budget} today={today} planDate={planDate} onOpenMonth={openReport} /> : <>
-      <MonthPicker month={month} onChange={changeMonth} />
-      <h2 className="sr-only" ref={reportHeading} tabIndex={-1}>Сводка за {formatMonth(month)}</h2>
-      <BudgetSummary plan={payoutPlanThrough(budget, month, planDate < monthEnd ? planDate : monthEnd)}
-        actual={comparison.actual} label="Сводка за месяц" />
-      <PlanFactDetails {...comparison} label="План и факт за месяц">
-        <EventComparison budget={budget} month={month} today={today} />
-      </PlanFactDetails>
-      <Card aria-labelledby="category-limits-heading">
-        <CardHeader className="flex flex-wrap items-center justify-between gap-3">
-          <CardTitle id="category-limits-heading">Лимиты категорий</CardTitle>
-          <Button onClick={() => { setError(''); setSelected('new') }} disabled={!editable}><Plus /> Категория</Button>
-        </CardHeader>
-        <CardContent className="pt-4">
-          <div className="grid gap-2 border-b border-border pb-4">
-            <p className={cn('text-sm font-medium', remaining < 0 && 'text-destructive')}>
-              {remaining < 0 ? 'Перерасход' : 'Остаток по лимитам'}
-              <strong className="block wrap-anywhere text-2xl tabular-nums">{money(Math.abs(remaining))}</strong>
-            </p>
-            <p className="wrap-anywhere text-xs text-muted-foreground tabular-nums">Потрачено {money(totals.spent)} из {money(totals.limit)}</p>
-            <Progress value={totals.spent} max={totals.limit} aria-label="Использованный лимит по всем категориям"
-              aria-valuetext={`${money(totals.spent)} из ${money(totals.limit)}`} />
-          </div>
-          {comparison.plan.spare < 0 && <p role="status" className="pt-3 text-sm font-medium text-destructive">Лимиты и накопления превышают месячный доход на {money(-comparison.plan.spare)}. Лимит «Прочего» — 0 ₽.</p>}
-          <ul className="divide-y divide-border">
-            {rows.map(({ category, total }) => <CategoryRow key={category.id} category={category} total={total}
-              editable={editable && !selected} onEdit={() => { setError(''); setSelected(category) }} />)}
-          </ul>
-        </CardContent>
-      </Card>
+      <MonthPicker {...transition.picker} />
+      <div {...transition.region} inert={transition.leaving}>
+        <div className="month-height month-fade grid min-w-0 content-start gap-4">
+          <h2 className="sr-only" ref={reportHeading} tabIndex={-1}>Сводка за {formatMonth(month)}</h2>
+          <BudgetSummary plan={payoutPlanThrough(budget, month, planDate < monthEnd ? planDate : monthEnd)}
+            actual={comparison.actual} label="Сводка за месяц" />
+          <PlanFactDetails {...comparison} label="План и факт за месяц">
+            <EventComparison budget={budget} month={month} today={today} />
+          </PlanFactDetails>
+          <Card aria-labelledby="category-limits-heading">
+            <CardHeader className="flex flex-wrap items-center justify-between gap-3">
+              <CardTitle id="category-limits-heading">Лимиты категорий</CardTitle>
+              <Button onClick={() => { setError(''); setSelected('new') }} disabled={!editable}><Plus /> Категория</Button>
+            </CardHeader>
+            <CardContent className="pt-4">
+              <div className="grid gap-2 border-b border-border pb-4">
+                <p className={cn('text-sm font-medium', remaining < 0 && 'text-destructive')}>
+                  {remaining < 0 ? 'Перерасход' : 'Остаток по лимитам'}
+                  <strong className="block wrap-anywhere text-2xl tabular-nums">{money(Math.abs(remaining))}</strong>
+                </p>
+                <p className="wrap-anywhere text-xs text-muted-foreground tabular-nums">Потрачено {money(totals.spent)} из {money(totals.limit)}</p>
+                <Progress value={totals.spent} max={totals.limit} aria-label="Использованный лимит по всем категориям"
+                  aria-valuetext={`${money(totals.spent)} из ${money(totals.limit)}`} />
+              </div>
+              {comparison.plan.spare < 0 && <p role="status" className="pt-3 text-sm font-medium text-destructive">Лимиты и накопления превышают месячный доход на {money(-comparison.plan.spare)}. Лимит «Прочего» — 0 ₽.</p>}
+              <ul className="divide-y divide-border">
+                {rows.map(({ category, total }) => <CategoryRow key={category.id} category={category} total={total}
+                  editable={editable && !selected} onEdit={() => { setError(''); setSelected(category) }} />)}
+              </ul>
+            </CardContent>
+          </Card>
+        </div>
+      </div>
       <ResponsiveDialog open={!!selected} onClose={close} busy={busy} title={deleting ? 'Удалить категорию?' : category ? 'Редактирование категории' : 'Новая категория'}>
         {selected &&
           <form key={category?.id ?? 'new'} onSubmit={submit} className="grid gap-4" noValidate={deleting}>

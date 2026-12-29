@@ -12,6 +12,26 @@ function Row({ icon = false }: { icon?: boolean }) {
   </div>
 }
 
+export function OperationsSkeleton({ detail = false }: { detail?: boolean }) {
+  return <div className="grid gap-4" role="status" aria-label="Загрузка операций">
+    {detail ? <Card className="grid gap-3 p-4">
+      <Skeleton className="h-8 w-36" />
+      <Skeleton className="mx-auto my-6 size-36 rounded-full [mask-image:radial-gradient(transparent_46%,black_47%)]" />
+      <Skeleton className="h-8 w-2/3" />
+    </Card> : <div className="grid grid-cols-2 gap-3">
+      {['Поступления', 'Расходы'].map(title => <Card key={title} className="grid gap-2 p-3 sm:p-5">
+        <Skeleton className="h-6 w-3/4" />
+        {title}
+        <Skeleton className="mt-2 h-2.5 rounded-full" />
+      </Card>)}
+    </div>}
+    <Skeleton className="h-7 w-32" />
+    <Card className="px-4 sm:px-5">
+      {[0, 1, 2, 3].map(i => <Row key={i} icon />)}
+    </Card>
+  </div>
+}
+
 export function DashboardSkeleton() {
   return <div className="loading-delay grid gap-4 sm:gap-5" role="status">
     <span className="sr-only">Загружаем бюджет…</span>
@@ -36,13 +56,13 @@ export function DashboardSkeleton() {
   </div>
 }
 
-export function ReceiptSkeleton({ view }: { view: 'summary' | 'history' | 'prices' }) {
+export function ReceiptSkeleton({ view, delayed = true }: { view: 'summary' | 'history' | 'prices'; delayed?: boolean }) {
   if (view === 'prices') return <div role="status" className="loading-delay">
     <span className="sr-only">Загружаем историю цен…</span>
     <Row />
   </div>
 
-  return <div role="status" className="loading-delay grid gap-4">
+  return <div role="status" className={delayed ? "loading-delay grid gap-4" : "grid gap-4"}>
     <span className="sr-only">Загружаем чеки…</span>
     {view === 'summary' ? <Card className="grid gap-2 p-4">
       <Skeleton className="h-4 w-40" />
