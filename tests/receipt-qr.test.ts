@@ -36,11 +36,40 @@ test('reads an undamaged receipt without recovery', async () => {
   assert.equal(await scanReceipt({ frame: makeFrame(receipt), recover: false }), receipt)
 })
 
+test('keeps the sharpest still and discards it on movement, loss or retry', () => {
+  const frame = makeFrame(receipt)
+  const corners = receiptCorners(frame)
+  assert.ok(corners)
+  const blurred = makeFrame(receipt)
+  for (let i = 4; i < frame.data.length - 4; i += 4) {
+    for (let c = i; c < i + 3; c++) {
+      blurred.data[c] = (frame.data[c - 4] + frame.data[c] + frame.data[c + 4]) / 3
+    }
+  }
+  let saved = -1
+  let now = 0
+  const gate = createCaptureGate(frame.width, () => { saved = now })
+  gate(blurred, corners, now)
+  assert.equal(saved, 0)
+  gate(frame, corners, now = 110)
+  assert.equal(gate(blurred, corners, now = 220), 'capture')
+  assert.equal(saved, 110)
+  gate(blurred, corners, now = 330)
+  assert.equal(saved, 330)
+  gate(frame, corners, now = 440)
+  gate(blurred, corners.map(v => v + 16), now = 550)
+  assert.equal(saved, 550)
+  gate(frame, undefined, now = 660)
+  gate(blurred, corners, now = 770)
+  assert.equal(saved, 770)
+})
+
 test('requires a steady complete QR for each capture, including retries', () => {
   const frame = makeFrame(receipt)
   const corners = receiptCorners(frame)
   assert.ok(corners)
-  const gate = createCaptureGate(frame.width)
+  const sample = createCaptureGate(frame.width, () => {})
+  const gate = (points: Float32Array | undefined, now: number) => sample(frame, points, now)
   assert.equal(gate(corners, 0), 'hold')
   assert.equal(gate(corners, 110), 'hold')
   const moved = corners.map(v => v + 16)

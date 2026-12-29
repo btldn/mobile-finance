@@ -49,10 +49,28 @@ export function receiptCorners(frame: Frame) {
   }
 }
 
-export function createCaptureGate(side: number) {
+// Compare edge strength inside the QR bounds on the small camera preview.
+function sharpness({ width, data }: Frame, corners: Float32Array) {
+  const [a, b, c, d, e, f, g, h] = corners
+  const left = Math.ceil(Math.min(a, c, e, g))
+  const right = Math.floor(Math.max(a, c, e, g))
+  const top = Math.ceil(Math.min(b, d, f, h))
+  const bottom = Math.floor(Math.max(b, d, f, h))
+  let energy = 0
+  for (let y = top; y < bottom; y++) {
+    for (let x = left; x < right; x++) {
+      const i = (y * width + x) * 4 + 1
+      energy += (data[i] - data[i + 4]) ** 2 + (data[i] - data[i + width * 4]) ** 2
+    }
+  }
+  return energy / Math.max(1, (right - left) * (bottom - top))
+}
+
+export function createCaptureGate(side: number, save: () => void) {
   let reference: Float32Array | undefined
   let since = 0
-  return (corners: Float32Array | undefined, now: number) => {
+  let best = -1
+  return (frame: Frame, corners: Float32Array | undefined, now: number) => {
     if (!corners || !corners.every(v => v > side * 0.02 && v < side * 0.98)) {
       reference = undefined
       return 'search'
@@ -61,6 +79,12 @@ export function createCaptureGate(side: number) {
     if (!previous || now - since > 500 || corners.some((v, i) => Math.abs(v - previous[i]) > side * 0.025)) {
       reference = corners
       since = now
+      best = -1
+    }
+    const score = sharpness(frame, corners)
+    if (score > best) {
+      save()
+      best = score
     }
     if (now - since < 220) return 'hold'
     reference = undefined
