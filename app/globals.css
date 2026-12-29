@@ -157,6 +157,11 @@ button:not(:disabled) { cursor: pointer; }
   width: 44px;
 }
 .glass-add.lg-button:focus-visible { outline: 2px solid var(--ring); }
+.glass-scan.lg-button {
+  --lg-field-glass: rgb(0 0 0 / 90%);
+  --lg-field-glass-active: rgb(0 0 0 / 80%);
+  --lg-foreground: var(--color-white);
+}
 .report-period.lg-segmented[data-size] {
   --lg-control-size: 48px;
   --lg-tab-width: clamp(7rem, 40vw, 10rem);
@@ -193,6 +198,15 @@ button:not(:disabled) { cursor: pointer; }
   border-radius: var(--radius-3xl) var(--radius-3xl) 0 0;
   padding: 0.75rem max(1rem, env(safe-area-inset-right)) calc(1rem + env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
   --dialog-offset: 100%;
+}
+
+@media (width < 48rem) {
+  .responsive-dialog { translate: 0 var(--drag-y, 0px); }
+  .responsive-dialog[data-tall] {
+    display: flex;
+    flex-direction: column;
+    height: 90dvh;
+  }
 }
 
 @media (hover: hover) and (pointer: fine) and (forced-colors: none) {
@@ -289,6 +303,10 @@ button:not(:disabled) { cursor: pointer; }
   .dialog-overlay[data-state="open"] { animation: dialog-fade 160ms ease-out; }
   .dialog-overlay[data-state="closed"] { animation: dialog-fade-out 120ms ease-in; }
   .responsive-dialog[data-state="open"] { animation: dialog-enter 280ms cubic-bezier(.2,.8,.2,1); }
+  @media (width < 48rem) {
+    .responsive-dialog:not([data-dragging])[data-state="open"] { transition: translate 180ms ease-out; }
+    .responsive-dialog[data-state="closed"] { animation: dialog-exit 180ms ease-in forwards; }
+  }
   .operation-step[data-direction="forward"], [data-screen-direction="forward"] { animation: step-forward 180ms ease-out; }
   .operation-step[data-direction="back"], [data-screen-direction="back"] { animation: step-back 180ms ease-out; }
   [data-screen-title="enter"] { animation: dialog-fade 180ms ease-out; }
@@ -329,6 +347,62 @@ button:not(:disabled) { cursor: pointer; }
 }
 @keyframes dialog-fade-out { to { opacity: 0; } }
 @keyframes dialog-enter { from { opacity: 0; transform: translateY(var(--dialog-offset)); } }
+@keyframes dialog-exit { to { translate: 0 100%; } }
 @keyframes step-forward { from { opacity: 0; transform: translateX(1rem); } }
 @keyframes step-back { from { opacity: 0; transform: translateX(-1rem); } }
 @keyframes screen-title-exit { from { opacity: 1; } }
+
+/* Product type editor */
+.catalog-add {
+  display: grid;
+  grid-template-rows: 1fr;
+  margin-bottom: .75rem;
+}
+.catalog-add[aria-hidden="true"] {
+  grid-template-rows: 0fr;
+  margin-bottom: 0;
+  opacity: 0;
+}
+.catalog-add > div { min-height: 0; overflow: clip; overflow-clip-margin: 4px; }
+.catalog-choice .catalog-check { opacity: 0; scale: .5; }
+.catalog-choice:has(:checked) .catalog-check { opacity: 1; scale: 1; }
+.responsive-dialog h2:has(+ .catalog-count) { margin-right: 0; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .catalog-add {
+    transition: grid-template-rows 210ms ease-out, margin-bottom 210ms ease-out, opacity 160ms ease-out;
+  }
+  .catalog-choice { transition: background-color 160ms ease-out; }
+  .catalog-check { transition: opacity 150ms ease-out, scale 150ms ease-in; }
+  .catalog-choice:has(:checked) .catalog-check {
+    transition: opacity 150ms ease-out, scale 240ms cubic-bezier(.2, 1.65, .4, 1);
+  }
+  .catalog-count, .catalog-actions { animation: catalog-rise 180ms ease-out; }
+  .catalog-rows { overflow-anchor: none; }
+  .catalog-rows > :is(input, label) { animation: catalog-field 160ms ease-out; }
+  .catalog-rows > input[data-added] { animation: catalog-insert 220ms ease-out; }
+  .catalog-leaving { animation: catalog-remove 210ms ease-in-out forwards; overflow: hidden; }
+  .catalog-months[open] table { animation: catalog-rise 180ms ease-out; }
+  @supports (interpolate-size: allow-keywords) {
+    .catalog-months::details-content {
+      interpolate-size: allow-keywords;
+      height: 0;
+      overflow: clip;
+      transition: height 220ms ease-out, content-visibility 220ms allow-discrete;
+    }
+    .catalog-months[open]::details-content { height: auto; }
+  }
+}
+
+@keyframes catalog-field { from { opacity: .65; } }
+@keyframes catalog-rise {
+  from { opacity: 0; translate: 0 .35rem; }
+}
+@keyframes catalog-insert {
+  from { min-height: 0; height: 0; padding-block: 0; opacity: 0; }
+  to { height: 2.75rem; min-height: 2.75rem; }
+}
+@keyframes catalog-remove {
+  from { height: 2.75rem; }
+  to { height: 0; margin-bottom: -.25rem; opacity: 0; }
+}

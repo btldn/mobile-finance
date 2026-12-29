@@ -1,22 +1,30 @@
 'use client'
 
-import { useEffect, useEffectEvent, useMemo, useState } from 'react'
+import { cn } from '@/lib/utils'
+
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import type { ReceiptLink } from '@/lib/receipt-qr-link'
-import { ScanLine } from 'lucide-react'
+import { createPortal } from 'react-dom'
+import { Button as GlassButton } from 'glisse'
+import { Check, ListFilter, ScanLine } from 'lucide-react'
 import { ReceiptSkeleton } from './loading'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
+import {
+  AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { ResponsiveDialog } from '@/components/ui/responsive-dialog'
 import { money, shiftMonth, type Budget, type Snapshot } from '@/lib/budget'
 import { api, createId, readLocal, signoutKey, writeLocal } from '@/lib/client'
 import {
-  classify, defaultTypes, groupItems, isWeightedItem, NONFOOD, productKey, REVIEW,
+  classify, prepareCatalog, redirectTypes, type CatalogImpact, groupItems, isWeightedItem, NONFOOD, productKey, REVIEW,
   type Classification, type Receipt, type ReceiptMonth, type SavedReceipt,
 } from '@/lib/receipts'
-import { MonthPicker } from './navigation'
-import { CategoryIcon, Disclosure } from './presentation'
+import { MonthPicker, useMonthTransition } from './navigation'
+import { CategoryIcon, Disclosure, SegmentedControl } from './presentation'
 import { ReceiptScanner } from './receipt-scanner'
 import { receiptMatches } from '@/lib/statement'
 
@@ -77,7 +85,8 @@ function ItemLine({ item, onOpen }: { item: ProductRow; onOpen?: () => void }) {
   </div>
 }
 
-export function Food({ budget, revision, month, setMonth, online, editable, onWrite, openOperationId, onClearOperation, receiptLink, onLinkHandled }: {
+export function Food({ budget, revision, month, setMonth, online, editable, onWrite, openOperationId, onClearOperation, receiptLink, onLinkHandled, scanSlot, typesSlot }: {
+  scanSlot: HTMLDivElement | null; typesSlot: HTMLDivElement | null
   receiptLink?: ReceiptLink; onLinkHandled: () => void
   budget: Budget; revision: number; month: string; setMonth: (month: string) => void; online: boolean; editable: boolean
   onWrite: (action: Record<string, unknown>) => Promise<Snapshot>; openOperationId?: string; onClearOperation: () => void
@@ -124,15 +133,21 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
     return () => { cancelled = true }
   }, [online, month, previousMonth, revision, retry])
 
-  const monthData = months[month]
+  const transition = useMonthTransition(month, next => {
+    closeDetail()
+    setLoadError('')
+    setMonth(next)
+  }, !online || !!months[month] || !!loadError)
+  const { visibleMonth, leaving, placeholder } = transition
+  const monthData = months[visibleMonth]
   const catalog = monthData?.catalog
   const sortedTypes = useMemo(() => [...(catalog?.types ?? [])].sort((a, b) => a.name.localeCompare(b.name, 'ru')), [catalog?.types])
   const entries = monthData?.entries ?? []
   const selected = entries.find((entry) => entry.receipt.id === detail || entry.operationId === openOperationId)
-  const canWrite = Boolean(editable && catalog && !busy && monthData?.revision === revision)
+  const canWrite = Boolean(!leaving && editable && catalog && !busy && monthData?.revision === revision)
   const itemRows = rows(entries)
   const foodTotal = totalFood(monthData) ?? 0
-  const priorData = months[previousMonth]
+  const priorData = months[shiftMonth(visibleMonth, -1)]
   const previousTotal = (!online || priorData?.revision === monthData?.revision) ? totalFood(priorData) : undefined
   const totals = new Map<string, number>()
   for (const { type, sum } of itemRows) {
@@ -141,7 +156,7 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
   const pendingTotal = itemRows.filter(({ type }) => type === REVIEW).reduce((sum, item) => sum + item.sum, 0)
   const linked = new Set(monthData?.linkedOperationIds)
   const manual = budget.operations.filter((op) =>
-    op.kind === 'expense' && op.date.startsWith(month) && op.categoryId === 'food' && !linked.has(op.id),
+    op.kind === 'expense' && op.date.startsWith(visibleMonth) && op.categoryId === 'food' && !linked.has(op.id),
   ).reduce((sum, op) => sum + op.amount, 0)
 
   async function run(work: () => Promise<void>) {
@@ -221,59 +236,72 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
 
   const historyQuery = productKey(query)
   return <div className="grid gap-4">
-    <MonthPicker month={month} onChange={(next) => { closeDetail(); setMonth(next) }} />
-    <div className="flex flex-wrap gap-2">
-      <Button variant={view === 'summary' ? 'default' : 'outline'} aria-pressed={view === 'summary'} onClick={() => setView('summary')}>По типам</Button>
-      <Button variant={view === 'history' ? 'default' : 'outline'} aria-pressed={view === 'history'} onClick={() => setView('history')}>История чеков</Button>
-      <Button variant="outline" disabled={!canWrite} onClick={beginScan}><ScanLine /> Сканировать чек</Button>
-      <Button variant="outline" disabled={!canWrite} onClick={() => { setError(''); setManage(true) }}>Типы продуктов</Button>
-    </div>
-    {loadError && <p role="alert" className="text-destructive">{loadError} <Button variant="outline" onClick={() => { setLoadError(''); setRetry((value) => value + 1) }}>Повторить</Button></p>}
+    {scanSlot && createPortal(
+      <GlassButton type="button" className="glass-add glass-scan" icon={<ScanLine aria-hidden />}
+        aria-label="Сканировать чек" title="Сканировать чек" disabled={!canWrite} onClick={beginScan} />, scanSlot)}
+    {typesSlot && createPortal(
+      <GlassButton type="button" className="glass-add" icon={<ListFilter aria-hidden />}
+        aria-label="Типы продуктов" title="Типы продуктов" disabled={!canWrite}
+        onClick={() => { setError(''); setManage(true) }} />, typesSlot)}
+    <MonthPicker {...transition.picker} />
+    <SegmentedControl<'summary' | 'history'> label="Просмотр чеков" value={view} onChange={setView}
+      options={[['summary', 'По типам'], ['history', 'История чеков']]} />
+    {!leaving && loadError && <p role="alert" className="text-destructive">{loadError} <Button variant="outline" onClick={() => { setLoadError(''); setRetry((value) => value + 1) }}>Повторить</Button></p>}
     {receiptLink?.qr === null && <p role="alert" className="text-destructive">
       В ссылке нет корректного QR-кода чека. Отсканируй чек ещё раз.
       <Button variant="outline" onClick={onLinkHandled}>Закрыть</Button>
     </p>}
     {receiptLink?.qr && !online && <p role="status">Чек загрузится при подключении к интернету. Оставь раздел открытым.</p>}
-    {!monthData && !loadError && (online ? <ReceiptSkeleton view={view} /> : <p role="status">За этот месяц нет сохранённой офлайн-копии.</p>)}
-    {catalog && view === 'summary' && <>
-      <Card className="loaded gap-1 p-4">
-        <h2 className="font-semibold">Продукты по чекам</h2>
-        <p className="text-3xl font-bold tabular-nums">{money(foodTotal)}</p>
-        {previousTotal !== undefined && <p className="text-muted-foreground">К прошлому месяцу {foodTotal > previousTotal ? '+' : ''}{money(foodTotal - previousTotal)}</p>}
-        {manual > 0 && <p>Без детализации · {money(manual)}</p>}
-        {pendingTotal > 0 && <p>Требует проверки · {money(pendingTotal)}</p>}
-      </Card>
-      {totals.size === 0 && <p className="text-muted-foreground">В этом месяце пока нет продуктов с назначенным типом.</p>}
-      {[...totals].sort((a, b) => b[1] - a[1] || nameOf(a[0], catalog).localeCompare(nameOf(b[0], catalog), 'ru')).map(([type, sum]) =>
-        <Card key={type} className="loaded px-4 py-2">
-          <Disclosure animated title={<span className="flex min-w-0 flex-1 items-center gap-3 py-1">
-            <CategoryIcon id={type} variant="food" />
-            <span className="grid min-w-0 gap-0.5">
-              <span className="wrap-anywhere">{nameOf(type, catalog)}</span>
-              <span className="wrap-anywhere text-sm font-medium tabular-nums">
-                {money(sum)} <span className="text-muted-foreground">· {percent.format(foodTotal ? sum / foodTotal : 0)}</span>
-              </span>
-            </span>
-          </span>}>
-            <div className="divide-y divide-border">{itemRows.filter((item) => item.type === type).map((item, index) =>
-              <ItemLine key={index} item={item} onOpen={() => openProduct(item)} />)}</div>
-          </Disclosure>
-        </Card>)}
-    </>}
-    {catalog && view === 'history' && <>
-      <Input aria-label="Поиск по чекам за месяц" placeholder="Товар или магазин" value={query} onChange={(event) => setQuery(event.target.value)} />
-      {entries.filter(({ receipt }) => !historyQuery || productKey(receipt.store).includes(historyQuery) ||
-        receipt.items.some(({ name }) => productKey(name).includes(historyQuery))).map(({ receipt, types }) =>
-        <Card key={receipt.id} className="loaded p-0">
-          <Button variant="ghost" className="h-auto min-h-16 w-full justify-between px-4 py-2 text-left whitespace-normal"
-            onClick={() => { onClearOperation(); setDetail(receipt.id); setError('') }}>
-            <span>{receipt.store}<br /><span className="text-muted-foreground"><ReceiptDate date={receipt.date} /> · {receipt.items.length} поз.{types.includes(REVIEW) ? ' · Требует проверки' : ''}</span></span>
-            <span className="shrink-0 tabular-nums">{money(receipt.total)}</span>
-          </Button>
-        </Card>)}
-      {!entries.length && <p className="text-muted-foreground">За этот месяц нет чеков.</p>}
-      {openOperationId && loaded === month && !selected && <p role="status">Для этой операции чек не найден.</p>}
-    </>}
+    <div {...transition.region}>
+      <div className="month-height relative min-w-0">
+        {placeholder && <div aria-hidden={!leaving}
+          className={cn('month-placeholder pointer-events-none opacity-0', !leaving && 'absolute inset-0 overflow-clip')}>
+          <ReceiptSkeleton view={view} delayed={false} />
+        </div>}
+        <div inert={leaving} className={cn('month-fade min-w-0 gap-4', placeholder && leaving ? 'hidden' : 'grid')}>
+          {!monthData && !loadError && !leaving && (online ? <ReceiptSkeleton view={view} /> : <p role="status">За этот месяц нет сохранённой офлайн-копии.</p>)}
+          {catalog && view === 'summary' && <>
+            <Card className="loaded gap-1 p-4">
+              <h2 className="font-semibold">Продукты по чекам</h2>
+              <p className="text-3xl font-bold tabular-nums">{money(foodTotal)}</p>
+              {previousTotal !== undefined && <p className="text-muted-foreground">К прошлому месяцу {foodTotal > previousTotal ? '+' : ''}{money(foodTotal - previousTotal)}</p>}
+              {manual > 0 && <p>Без детализации · {money(manual)}</p>}
+              {pendingTotal > 0 && <p>Требует проверки · {money(pendingTotal)}</p>}
+            </Card>
+            {totals.size === 0 && <p className="text-muted-foreground">В этом месяце пока нет продуктов с назначенным типом.</p>}
+            {[...totals].sort((a, b) => b[1] - a[1] || nameOf(a[0], catalog).localeCompare(nameOf(b[0], catalog), 'ru')).map(([type, sum]) =>
+              <Card key={type} className="loaded px-4 py-2">
+                <Disclosure animated title={<span className="flex min-w-0 flex-1 items-center gap-3 py-1">
+                  <CategoryIcon id={type} variant="food" />
+                  <span className="grid min-w-0 gap-0.5">
+                    <span className="wrap-anywhere">{nameOf(type, catalog)}</span>
+                    <span className="wrap-anywhere text-sm font-medium tabular-nums">
+                      {money(sum)} <span className="text-muted-foreground">· {percent.format(foodTotal ? sum / foodTotal : 0)}</span>
+                    </span>
+                  </span>
+                </span>}>
+                  <div className="divide-y divide-border">{itemRows.filter((item) => item.type === type).map((item, index) =>
+                    <ItemLine key={index} item={item} onOpen={() => openProduct(item)} />)}</div>
+                </Disclosure>
+              </Card>)}
+          </>}
+          {catalog && view === 'history' && <>
+            <Input aria-label="Поиск по чекам за месяц" placeholder="Товар или магазин" value={query} onChange={(event) => setQuery(event.target.value)} />
+            {entries.filter(({ receipt }) => !historyQuery || productKey(receipt.store).includes(historyQuery) ||
+              receipt.items.some(({ name }) => productKey(name).includes(historyQuery))).map(({ receipt, types }) =>
+              <Card key={receipt.id} className="loaded p-0">
+                <Button variant="ghost" className="h-auto min-h-16 w-full justify-between px-4 py-2 text-left whitespace-normal"
+                  onClick={() => { onClearOperation(); setDetail(receipt.id); setError('') }}>
+                  <span>{receipt.store}<br /><span className="text-muted-foreground"><ReceiptDate date={receipt.date} /> · {receipt.items.length} поз.{types.includes(REVIEW) ? ' · Требует проверки' : ''}</span></span>
+                  <span className="shrink-0 tabular-nums">{money(receipt.total)}</span>
+                </Button>
+              </Card>)}
+            {!entries.length && <p className="text-muted-foreground">За этот месяц нет чеков.</p>}
+            {openOperationId && loaded === month && !selected && <p role="status">Для этой операции чек не найден.</p>}
+          </>}
+        </div>
+      </div>
+    </div>
     <ResponsiveDialog open={scan} onClose={() => { setScan(false); setError('') }} busy={busy}
       title={preview ? 'Проверь чек' : 'Сканировать чек'}>
       {preview && catalog ? <div className="grid grid-cols-1 gap-3 wrap-anywhere">
@@ -364,62 +392,266 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
           .sort((a, b) => b.date.localeCompare(a.date)).map((item, index) => <ItemLine item={item} key={index} />)}
       </div>}
     </ResponsiveDialog>
-    <ResponsiveDialog open={manage && Boolean(catalog)} onClose={() => { setManage(false); setError('') }} busy={busy} title="Типы продуктов">
-      {manage && catalog && <CatalogForm catalog={catalog} busy={!canWrite} onSave={(next, merges) => void run(async () => {
-        await onWrite({ action: 'catalog', catalog: next, merges })
-        setManage(false)
-      })} />}
-      {manage && error && <p role="alert" className="text-destructive">{error}</p>}
-    </ResponsiveDialog>
+    {catalog && <CatalogDialog open={manage} onClose={() => setManage(false)} catalog={catalog}
+      revision={revision} enabled={canWrite} onWrite={onWrite} />}
   </div>
 }
 
-function CatalogForm({ catalog, busy, onSave }: {
-  catalog: Classification; busy: boolean; onSave: (value: Classification, merges: Record<string, string>) => void
-}) {
-  const [types, setTypes] = useState(catalog.types)
-  const [source, setSource] = useState('')
-  const [target, setTarget] = useState('')
-  const [merges, setMerges] = useState<Record<string, string>>({})
-  const names = types.map(({ name }) => productKey(name))
-  const valid = names.every(Boolean) && new Set(names).size === names.length
-
-  function merge() {
-    setTypes((current) => current.filter(({ id }) => id !== source))
-    setMerges((current) => ({
-      ...Object.fromEntries(Object.entries(current).map(([id, value]) => [id, value === source ? target : value])),
-      [source]: target,
-    }))
-    setSource('')
-    setTarget('')
-  }
-
-  return <form className="grid gap-3" onSubmit={(event) => {
-    event.preventDefault()
-    const remap = (id: string) => merges[id] ?? id
-    const aliases = Object.fromEntries(defaultTypes.map(({ id, name }) => [name, remap(catalog.aliases[name] ?? id)]))
-    const overrides = Object.fromEntries(Object.entries(catalog.overrides).map(([key, id]) => [key, remap(id)]))
-    onSave({ types, aliases, overrides }, merges)
-  }}>
-    <Button type="button" variant="outline" disabled={busy || types.length >= 250}
-      onClick={() => setTypes([...types, { id: createId(), name: '' }])}>Добавить тип</Button>
-    <div className="grid max-h-52 gap-1 overflow-y-auto p-1">
-      {types.map(({ id, name }) => <Input key={id} value={name} placeholder="Название типа" aria-label={'Название типа ' + (name || 'новый')}
-        disabled={busy} required maxLength={80}
-        onChange={(event) => setTypes(types.map((type) => type.id === id ? { id, name: event.target.value } : type))} />)}
-    </div>
-    <label className="grid gap-1">Тип для объединения
-      <NativeSelect value={source} onChange={(event) => setSource(event.target.value)} disabled={busy}>
-        <option value="">Выбери тип</option>{types.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-      </NativeSelect>
-    </label>
-    <label className="grid gap-1">Перенести товары в
-      <NativeSelect value={target} onChange={(event) => setTarget(event.target.value)} disabled={busy}>
-        <option value="">Выбери тип</option>{types.filter(({ id }) => id !== source).map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-      </NativeSelect>
-    </label>
-    <Button type="button" variant="outline" disabled={busy || !source || !target || source === target} onClick={merge}>Объединить типы</Button>
-    <Button type="submit" disabled={busy || !valid}>Сохранить справочник</Button>
-  </form>
+type CatalogDraft = {
+  original: Classification
+  revision: number
+  types: Classification['types']
+  moves: Record<string, string>
+  deleted: string[]
 }
 
+function catalogChanges({ original, types, moves, deleted }: CatalogDraft) {
+  const names = new Map(types.map(type => [type.id, type.name.trim()]))
+  const changes: string[] = []
+  for (const { id, name } of original.types) {
+    if (names.has(id)) {
+      if (name !== names.get(id)) changes.push('Переименование «' + name + '» → «' + names.get(id) + '»')
+    } else {
+      const destination = moves[id] === REVIEW ? 'Требует проверки' : names.get(moves[id])
+      changes.push((deleted.includes(id) ? 'Удаление' : 'Объединение') + ' «' + name + '» → ' + destination)
+    }
+  }
+  for (const { id, name } of types) {
+    if (!original.types.some(type => type.id === id)) changes.push('Новый тип «' + name.trim() + '»')
+  }
+  return changes
+}
+
+function CatalogSummary({ impact, changes }: { impact: CatalogImpact; changes: string[] }) {
+  return <div className="grid gap-3 text-sm">
+    <ul className="grid gap-1 wrap-anywhere">{changes.map((change, i) => <li key={i}>{change}</li>)}</ul>
+    {impact.positions > 0 && <>
+      <p className="font-semibold">За всё время · {money(impact.amount)}<br />
+        Позиций — {impact.positions}, чеков — {impact.receipts}</p>
+      <p>{impact.review > 0
+        ? money(impact.review) + ' временно не войдут в «Продукты по чекам». Назначить тип можно в истории чеков.'
+        : 'Итог «Продуктов по чекам» сохранится.'} Суммы расходов не изменятся.</p>
+      <details className="catalog-months">
+        <summary className="cursor-pointer py-3 font-medium">По месяцам</summary>
+        <table className="w-full text-right tabular-nums">
+          <thead><tr><th className="text-left">Месяц</th><th>Затронуто</th><th>Изменение итога</th></tr></thead>
+          <tbody>{Object.entries(impact.months).sort(([a], [b]) => b.localeCompare(a)).map(([month, row]) =>
+            <tr key={month}><td className="py-2 text-left">{month.slice(5)}.{month.slice(0, 4)}</td>
+              <td>{money(row.amount)}</td><td>{money(-row.review || 0)}</td></tr>)}</tbody>
+        </table>
+      </details>
+    </>}
+  </div>
+}
+
+function CatalogDialog({ open, onClose, catalog, revision, enabled, onWrite }: {
+  open: boolean
+  onClose: () => void
+  catalog: Classification
+  revision: number
+  enabled: boolean
+  onWrite: (data: Record<string, unknown>) => Promise<Snapshot>
+}) {
+  const [draft, setDraft] = useState<CatalogDraft>()
+  const [selected, setSelected] = useState<string[]>([])
+  const [dialog, setDialog] = useState<'merge' | 'delete' | 'discard' | 'summary'>()
+  const [target, setTarget] = useState('')
+  const [preview, setPreview] = useState<CatalogImpact>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const header = useRef<HTMLButtonElement>(null)
+  const [selecting, setSelecting] = useState(false)
+  const list = useRef<HTMLDivElement>(null)
+  const [added, setAdded] = useState<string>()
+  const [leaving, setLeaving] = useState<{ index: number; id: string; name: string }[]>([])
+  useEffect(() => {
+    if (!leaving.length) return
+    const timeout = window.setTimeout(() => setLeaving([]), 220)
+    return () => window.clearTimeout(timeout)
+  }, [leaving])
+
+  const current = draft ?? { original: catalog, revision, types: catalog.types, moves: {}, deleted: [] }
+  const types = current.types
+  // Keep outgoing labels visible while their space collapses, outside the saved draft.
+  const rows = [...types]
+  for (const row of leaving) rows.splice(row.index, 0, row)
+  const names = types.map(type => productKey(type.name))
+  const valid = names.every(Boolean) && names.length === new Set(names).size
+  const changes = draft ? catalogChanges(draft) : []
+  const stale = draft && draft.revision !== revision
+  const chosen = types.filter(type => selected.includes(type.id))
+  const existing = chosen.some(type => draft?.original.types.some(old => old.id === type.id) ||
+    Object.values(draft?.moves ?? {}).includes(type.id))
+  const problem = stale ? 'Данные изменились. Закрой справочник и открой заново, чтобы увидеть актуальные данные.' : error
+
+  function close() {
+    setAdded(undefined)
+    setLeaving([])
+    setDraft(undefined)
+    setSelecting(false)
+    setSelected([])
+    setDialog(undefined)
+    setError('')
+    onClose()
+  }
+
+  function dismiss() {
+    setDialog(undefined)
+    setError('')
+    requestAnimationFrame(() => header.current?.focus())
+  }
+
+  function applySelection() {
+    if (!draft) return
+    const removed = selected.filter(id => id !== target)
+    if (window.matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+      setLeaving(types.flatMap((type, index) => removed.includes(type.id) ? [{ ...type, index }] : []))
+    }
+    const moves = redirectTypes(draft.moves, removed, target)
+    // A type created and removed in this session has no persisted references of its own.
+    for (const id of removed) {
+      if (!draft.original.types.some(type => type.id === id)) delete moves[id]
+    }
+    setDraft({ ...draft, moves, types: types.filter(type => !removed.includes(type.id)),
+      deleted: dialog === 'delete' ? [...draft.deleted, ...removed] : draft.deleted })
+    setSelecting(false)
+    setSelected([])
+    dismiss()
+  }
+
+  async function submit(save: boolean) {
+    if (!draft || stale || !enabled || busy || !valid) return
+    const next = prepareCatalog(draft.original, types, draft.moves)
+    if (!next) return setError('Проверь названия и назначения типов.')
+    const body = { action: 'catalog', catalog: next, merges: draft.moves, revision: draft.revision }
+    setBusy(true)
+    setError('')
+    try {
+      if (save) {
+        await onWrite(body)
+        close()
+      } else {
+        setPreview(await api<CatalogImpact>('/api/receipts?preview=1', 'POST', body))
+        setDialog('summary')
+      }
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Не удалось обновить справочник. Повтори попытку.')
+    } finally { setBusy(false) }
+  }
+
+  function startAction(action: 'merge' | 'delete') {
+    setTarget('')
+    setError('')
+    setDialog(action)
+  }
+
+  const merge = dialog === 'merge'
+  const warning = problem && <p role="alert" className="text-sm text-destructive">{problem}</p>
+  const locked = busy || !enabled || !!stale
+  return <ResponsiveDialog tall open={open} busy={busy} title={selecting ? 'Выбрано' : 'Типы продуктов'}
+    onClose={() => changes.length ? setDialog('discard') : close()}
+    headerAction={<>
+      {selecting && <span key={selected.length} aria-live="polite" className="catalog-count mr-auto text-xl font-bold tabular-nums">{selected.length}</span>}
+      <Button ref={header} variant="ghost" className="px-2"
+        disabled={!selecting && (locked || !types.length)}
+        onClick={() => {
+          setAdded(undefined)
+          if (!selecting) setDraft(current)
+          setSelecting(!selecting)
+          setSelected([])
+        }}>{selecting ? 'Отмена' : 'Править'}</Button>
+    </>}>
+    <div className="flex min-h-0 flex-col max-md:flex-1">
+      <div className="catalog-add shrink-0" aria-hidden={selecting} inert={selecting}>
+        <div>
+          <Button className="w-full" variant="outline" disabled={locked || types.length >= 250}
+            onClick={() => {
+              const id = createId()
+              setAdded(id)
+              if (list.current) list.current.scrollTop = 0
+              setDraft({ ...current, types: [{ id, name: '' }, ...types] })
+            }}>Добавить тип</Button>
+        </div>
+      </div>
+      <div ref={list} className="catalog-rows grid min-h-16 content-start gap-1 overflow-y-auto p-1 max-md:flex-1 md:max-h-[55dvh]">
+        {!rows.length && <p className="text-muted-foreground">Типов пока нет</p>}
+        {rows.map(({ id, name }) => leaving.some(row => row.id === id)
+          ? <div key={id} aria-hidden className="catalog-leaving rounded-lg bg-accent">
+              <div className="flex min-h-11 items-center px-4 py-2 wrap-anywhere">{name}</div>
+            </div>
+          : selecting
+          ? <label key={id} className={cn('catalog-choice flex min-h-11 cursor-pointer items-center gap-3 rounded-lg px-4 py-2 has-focus-visible:outline-2 has-focus-visible:outline-ring',
+              selected.includes(id) ? 'bg-accent' : 'bg-input')}>
+              <input type="checkbox" className="sr-only accent-primary md:not-sr-only md:size-5 md:shrink-0"
+                checked={selected.includes(id)} disabled={locked}
+                onChange={event => setSelected(event.target.checked ? [...selected, id] : selected.filter(item => item !== id))} />
+              <span className="min-w-0 flex-1 wrap-anywhere">{name.trim() || 'Без названия'}</span>
+              <Check aria-hidden className="catalog-check size-5 shrink-0 md:hidden" />
+            </label>
+          : <Input key={id} data-added={added === id || undefined} value={name} placeholder="Название типа" aria-label={'Название типа ' + (name || 'новый')}
+              disabled={locked} maxLength={80}
+              aria-invalid={!productKey(name) || names.indexOf(productKey(name)) !== names.lastIndexOf(productKey(name))}
+              onChange={event => setDraft({ ...current, types: types.map(type => type.id === id ? { id, name: event.target.value } : type) })} />)}
+      </div>
+      <div className="mt-3 grid shrink-0 gap-3">
+        {!valid && <p className="text-sm text-destructive">Заполни названия без повторов.</p>}
+        {!dialog && warning}
+        {!selecting && <Button className="catalog-actions" loading={busy && !dialog} disabled={locked || !valid || !changes.length}
+          onClick={() => void submit(false)}>Сохранить справочник</Button>}
+        {selecting && <div className="catalog-actions flex gap-2">
+          <Button className="flex-1" disabled={locked || !valid || selected.length < 2} onClick={() => startAction('merge')}>Объединить</Button>
+          <Button className="flex-1" variant="destructive" disabled={locked || !selected.length} onClick={() => startAction('delete')}>Удалить</Button>
+        </div>}
+      </div>
+    </div>
+    <AlertDialog open={!!dialog} onOpenChange={next => { if (!next && !busy) dismiss() }}>
+      <AlertDialogContent className="wrap-anywhere">
+        {dialog === 'discard' ? <>
+          <AlertDialogTitle>Сбросить изменения?</AlertDialogTitle>
+          <AlertDialogDescription>Все правки с момента открытия справочника будут потеряны.</AlertDialogDescription>
+          <AlertDialogFooter>
+            <AlertDialogCancel asChild><Button variant="outline">Продолжить редактирование</Button></AlertDialogCancel>
+            <Button variant="destructive-solid" onClick={close}>Сбросить</Button>
+          </AlertDialogFooter>
+        </> : dialog === 'summary' && preview ? <>
+          <AlertDialogTitle>Сохранить изменения?</AlertDialogTitle>
+          <AlertDialogDescription>{Object.keys(draft?.moves ?? {}).length
+            ? 'Переносы затронут всю историю и правила распознавания новых покупок.'
+            : 'Обновится справочник типов продуктов.'}</AlertDialogDescription>
+          <CatalogSummary impact={preview} changes={changes} />
+          {warning}
+          <AlertDialogFooter>
+            <AlertDialogCancel asChild><Button variant="outline" disabled={busy}>Вернуться</Button></AlertDialogCancel>
+            <Button loading={busy} disabled={!enabled || !!stale} onClick={() => void submit(true)}>Сохранить</Button>
+          </AlertDialogFooter>
+        </> : <>
+          <AlertDialogTitle>{merge ? 'Какой тип оставить?' : 'Удалить выбранные типы?'}</AlertDialogTitle>
+          <AlertDialogDescription>{chosen.map(type => type.name.trim() || 'Без названия').join(', ')}</AlertDialogDescription>
+          {merge ? <div className="grid max-h-[35dvh] gap-1 overflow-y-auto p-1">
+            {chosen.map(({ id, name }) => <label key={id} className={cn('flex min-h-11 cursor-pointer items-center gap-3 rounded-lg px-3 py-2',
+              target === id ? 'bg-accent' : 'bg-input')}>
+              <input type="radio" name="merge-target" className="size-5 shrink-0 accent-primary"
+                checked={target === id} onChange={() => setTarget(id)} />
+              <span className="min-w-0 wrap-anywhere">{name}</span>
+            </label>)}
+          </div> : existing && <label className="grid gap-2 text-sm">Куда перенести товары?
+            <NativeSelect value={target} onChange={event => setTarget(event.target.value)}>
+              <option value="" disabled>Выбери назначение</option>
+              {types.filter(type => !selected.includes(type.id) && productKey(type.name)).map(type =>
+                <option key={type.id} value={type.id}>{type.name}</option>)}
+              <option value={REVIEW}>Требует проверки</option>
+            </NativeSelect>
+          </label>}
+          {existing && target && <p className="text-sm">{target === REVIEW
+            ? 'Позиции из всех чеков и новые совпадения попадут на проверку. До назначения типа они не войдут в «Продукты по чекам». Расходы сохранятся.'
+            : 'Позиции за все месяцы и новые совпадения перейдут в «' + types.find(type => type.id === target)?.name + '». Итоги по продуктам сохранятся.'}</p>}
+          <AlertDialogFooter>
+            <AlertDialogCancel asChild><Button variant="outline">Назад</Button></AlertDialogCancel>
+            <Button disabled={!target && (merge || existing)} variant={merge ? 'default' : 'destructive-solid'}
+              onClick={applySelection}>{merge ? 'Объединить' : 'Удалить'}</Button>
+          </AlertDialogFooter>
+        </>}
+      </AlertDialogContent>
+    </AlertDialog>
+  </ResponsiveDialog>
+}

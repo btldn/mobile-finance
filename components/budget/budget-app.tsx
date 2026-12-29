@@ -46,6 +46,8 @@ export function BudgetApp() {
   const indicator = useRef<HTMLSpanElement>(null)
   const swipeStart = useRef<{ touch: Touch; track?: DOMRect; dragging: boolean } | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
+  const [scanSlot, setScanSlot] = useState<HTMLDivElement | null>(null)
+  const [typesSlot, setTypesSlot] = useState<HTMLDivElement | null>(null)
   const title = settingsPage ? settingsSections[settingsPage].label : sections[section].label
 
   const clearLocalBudget = useCallback(() => {
@@ -350,7 +352,8 @@ export function BudgetApp() {
         {section === 'home' ? <h1 className="sr-only">{title}</h1> :
           <ScreenHeading title={title} previousTitle={previousTitle} headingRef={heading} busy={busy}
             onBack={settingsPage ? () => navigate('settings') : undefined}
-            action={section === 'operations' && <GlassButton type="button" className="glass-add"
+            leadingAction={section === 'food' && <div ref={setScanSlot} />}
+            action={section === 'food' ? <div ref={setTypesSlot} /> : section === 'operations' && <GlassButton type="button" className="glass-add"
               icon={<Plus aria-hidden />} aria-label="Добавить операцию" onClick={() => add()} disabled={!editable} />} />}
         {mode === 'offline' && <div className="mb-4 flex flex-wrap items-center gap-2 rounded-3xl bg-card p-3">
           <WifiOff aria-hidden className="ml-1 size-5" />
@@ -371,6 +374,7 @@ export function BudgetApp() {
             {section === 'operations' && <Operations today={today} onAdd={add} budget={budget} month={month} setMonth={setMonth}
               editable={editable} onEdit={edit} receiptOperationIds={snapshot.receiptOperationIds} />}
             {section === 'food' && <Food budget={budget} revision={snapshot.revision} month={month} setMonth={setMonth}
+              scanSlot={scanSlot} typesSlot={typesSlot}
               receiptLink={receiptLink} onLinkHandled={() => setReceiptLink(undefined)}
               online={mode === 'ready'} editable={editable} onWrite={(data) => writeBudget('/api/receipts', 'POST', data)}
               openOperationId={receiptOperationId} onClearOperation={() => setReceiptOperationId(undefined)} />}

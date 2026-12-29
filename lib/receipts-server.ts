@@ -5,7 +5,7 @@ import type { Budget } from './budget'
 import { db, getBudget, putBudget, withBudgetTransaction } from './server'
 import { budgetSchema } from './validation'
 import {
-  classificationSchema, classify, initialClassification, itemSchema, parseReceiptQr, productKey, receiptSchema,
+  catalogImpact, prepareCatalog, classificationSchema, classify, initialClassification, itemSchema, parseReceiptQr, productKey, receiptSchema,
   savedReceiptSchema, NONFOOD, REVIEW, type Classification, type Receipt, type SavedReceipt,
 } from './receipts'
 
@@ -143,10 +143,11 @@ export const receiptAction = z.discriminatedUnion('action', [
   z.object({ action: z.literal('catalog'), catalog: classificationSchema, merges: z.record(z.string().max(64), z.string().max(64)), revision: z.number().int() }),
 ])
 
-export function mutateReceipts(action: z.infer<typeof receiptAction>) {
+export function mutateReceipts(action: z.infer<typeof receiptAction>, preview = false) {
   return withBudgetTransaction(async (client) => {
     const { budget, revision } = await getBudget(client)
     if (revision !== action.revision) throw new ReceiptError('Данные изменились. Обнови экран и повтори действие.', 409)
+    if (preview && action.action !== 'catalog') throw new ReceiptError('Предпросмотр доступен только для справочника.')
     const entries = await listReceipts(client)
     const current = await catalog(client)
     const entry = 'id' in action ? entries.find(({ receipt }) => receipt.id === action.id) : undefined
@@ -209,16 +210,20 @@ export function mutateReceipts(action: z.infer<typeof receiptAction>) {
         await client.query('DELETE FROM mobile_finance.receipts WHERE id = $1', [entry.receipt.id])
         if (!action.keepOperation) budget.operations = budget.operations.filter(({ id }) => id !== entry.operationId)
         break
-      case 'catalog':
+      case 'catalog': {
+        const next = prepareCatalog(current, action.catalog.types, action.merges)
+        if (!next) throw new ReceiptError('Проверь, куда перенести товары удалённых типов.')
+        if (preview) return catalogImpact(entries, action.merges)
         for (const saved of entries) {
           const types = saved.types.map((type) => Object.hasOwn(action.merges, type) ? action.merges[type] : type)
-          checkTypes(types, action.catalog)
+          checkTypes(types, next)
           if (saved.types.some((type, index) => types[index] !== type)) {
             await client.query('UPDATE mobile_finance.receipts SET types = $1 WHERE id = $2', [JSON.stringify(types), saved.receipt.id])
           }
         }
-        await writeCatalog(client, action.catalog)
+        await writeCatalog(client, next)
         break
+      }
     }
 
     if (!budgetSchema.safeParse(budget).success) throw new ReceiptError('Проверь настройки бюджета и количество операций.')

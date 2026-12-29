@@ -119,3 +119,52 @@ export function parseReceiptQr(raw: string) {
   return { id: [fn, Number(i), Number(fp)].join('-'), date, time: t[4] + ':' + t[5], total, operation: p.get('n') }
 }
 
+
+// Keep the original IDs as keys even when a destination is moved again.
+export function redirectTypes(previous: Record<string, string>, removed: string[], target: string) {
+  const next = { ...previous }
+  for (const [id, destination] of Object.entries(previous)) {
+    if (removed.includes(destination)) next[id] = target
+  }
+  for (const id of removed) next[id] = target
+  return next
+}
+
+export function prepareCatalog(current: Classification, types: Classification['types'], moves: Record<string, string>) {
+  const remaining = new Set(types.map(type => type.id))
+  const removed = current.types.filter(type => !remaining.has(type.id))
+  if (removed.length !== Object.keys(moves).length || removed.some(({ id }) =>
+    !Object.hasOwn(moves, id) || (moves[id] !== REVIEW && !remaining.has(moves[id])))) return null
+
+  const remap = (id: string) => Object.hasOwn(moves, id) ? moves[id] : id
+  const aliases = { ...current.aliases }
+  for (const { id, name } of defaultTypes) aliases[name] ??= id
+  const update = (values: Record<string, string>) =>
+    Object.fromEntries(Object.entries(values).map(([name, id]) => [name, remap(id)]))
+  const result = classificationSchema.safeParse({ types, aliases: update(aliases), overrides: update(current.overrides) })
+  return result.success ? result.data : null
+}
+
+export function catalogImpact(entries: SavedReceipt[], moves: Record<string, string>) {
+  const months: Record<string, { amount: number; review: number }> = {}
+  let positions = 0, receipts = 0, amount = 0, review = 0
+  for (const { receipt, types } of entries) {
+    const before = positions
+    types.forEach((type, index) => {
+      if (!Object.hasOwn(moves, type)) return
+      const { sum } = receipt.items[index]
+      const month = months[receipt.date.slice(0, 7)] ??= { amount: 0, review: 0 }
+      positions++
+      amount += sum
+      month.amount += sum
+      if (moves[type] === REVIEW) {
+        review += sum
+        month.review += sum
+      }
+    })
+    if (positions > before) receipts++
+  }
+  return { positions, receipts, amount, review, months }
+}
+
+export type CatalogImpact = ReturnType<typeof catalogImpact>

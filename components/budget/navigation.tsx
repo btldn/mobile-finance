@@ -16,15 +16,17 @@ export type Section = keyof typeof sections
 export const sectionKeys = Object.keys(sections) as Section[]
 export type ScreenDirection = 'forward' | 'back'
 
-export function ScreenHeading({ title, previousTitle, headingRef, onBack, busy, action }: {
+export function ScreenHeading({ title, previousTitle, headingRef, onBack, busy, leadingAction, action }: {
   title: string
   previousTitle?: string | null
   headingRef?: Ref<HTMLHeadingElement>
   onBack?: () => void
   busy?: boolean
+  leadingAction?: ReactNode
   action?: ReactNode
 }) {
   return <div className="mb-4 grid min-h-11 grid-cols-[2.75rem_minmax(0,1fr)_2.75rem] items-start gap-1 sm:mb-5">
+    {!onBack && leadingAction && <div className="col-start-1 row-start-1">{leadingAction}</div>}
     {onBack && <Button variant="ghost" size="icon" className="col-start-1 row-start-1" disabled={busy}
       aria-label="Назад к настройкам" onClick={onBack}>
       <ChevronLeft aria-hidden />

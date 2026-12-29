@@ -45,7 +45,7 @@ export async function POST(request: NextRequest) {
     }
     const input = receiptAction.safeParse(raw)
     if (!input.success) return response({ error: 'Проверь данные чека и типы продуктов.' }, 400)
-    return response(await mutateReceipts(input.data))
+    return response(await mutateReceipts(input.data, request.nextUrl.searchParams.has('preview')))
   } catch (error) {
     return failure(error)
   }

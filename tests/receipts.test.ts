@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  classify, defaultTypes, groupItems, initialClassification, isWeightedItem, NONFOOD, parseReceiptQr,
+  catalogImpact, prepareCatalog, redirectTypes, classify, defaultTypes, groupItems, initialClassification, isWeightedItem, NONFOOD, parseReceiptQr,
   productKey, receiptSchema, REVIEW,
 } from '../lib/receipts.ts'
 
@@ -59,4 +59,40 @@ test('preserves raw lines, groups identical lines for display and keeps cents ex
   assert.deepEqual([grouped[0].quantity, grouped[0].sum], [2, 2198])
   assert.equal(grouped.filter(({ type }) => type !== NONFOOD).reduce((sum, item) => sum + item.sum, 0), 23798)
   assert.equal(isWeightedItem({ ...fixture.items[2], quantity: 1 }), true)
+})
+
+test('catalog preview counts each original line and receipt once, including mixed destinations', () => {
+  const entry = { receipt: fixture, operationId: 'test', types: ['a', 'a', 'b', NONFOOD] }
+  const earlier = { ...entry, receipt: { ...fixture, date: '2026-08-03', id: '1111222233334444-103-12345678' } }
+  const impact = catalogImpact([entry, earlier], { a: REVIEW, b: 'c' })
+  assert.deepEqual(impact, {
+    receipts: 2, positions: 6, amount: 47596, review: 4396,
+    months: { '2026-09': { amount: 23798, review: 2198 }, '2026-08': { amount: 23798, review: 2198 } },
+  })
+  assert.equal(catalogImpact([entry], { b: 'c' }).review, 0)
+  assert.equal(catalogImpact([entry], {}).positions, 0)
+  assert.deepEqual(entry.types, ['a', 'a', 'b', NONFOOD])
+})
+
+test('catalog moves preserve manual and automatic rules through a merge and removal', () => {
+  const [a, b, c] = defaultTypes
+  const original = { ...initialClassification, overrides: { 'покупка': a.id } }
+  const merged = redirectTypes({}, [a.id, b.id], c.id)
+  const next = prepareCatalog(original, defaultTypes.slice(2), merged)
+  assert.ok(next)
+  for (const product of ['Ветчина', 'Готовое блюдо', 'Покупка']) assert.equal(classify(product, next), c.id)
+  const removed = redirectTypes(merged, [c.id], REVIEW)
+  const final = prepareCatalog(original, defaultTypes.slice(3), removed)
+  assert.ok(final)
+  for (const product of ['Ветчина', 'Готовое блюдо', 'Покупка', 'Соус']) assert.equal(classify(product, final), REVIEW)
+  assert.equal(classify('Покупка', original), a.id)
+  assert.equal(classify('Доставка', final), NONFOOD)
+})
+
+test('catalog rejects dangling, cyclic and unrelated moves', () => {
+  const [a, b] = defaultTypes
+  for (const moves of [{}, { [a.id]: 'missing' }, { [a.id]: a.id }, { [a.id]: NONFOOD }, { [b.id]: REVIEW }]) {
+    assert.equal(prepareCatalog(initialClassification, defaultTypes.slice(1), moves), null)
+  }
+  assert.equal(prepareCatalog(initialClassification, defaultTypes.slice(2), { [a.id]: b.id, [b.id]: a.id }), null)
 })
