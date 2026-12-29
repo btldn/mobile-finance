@@ -9,7 +9,7 @@ export type ScanRequest = { frame: Frame; recover: boolean }
 // Node wraps the CommonJS default export, bundlers may unwrap it.
 const Detector = (DetectorModule as { default?: typeof DetectorModule }).default ?? DetectorModule
 
-// Detect geometry only. The payload is read once from the full-size still.
+// Detect geometry independently of the payload reader.
 export function receiptCorners(frame: Frame) {
   const { width, height, data } = frame
   const gray = new Uint8ClampedArray(width * height)
@@ -64,6 +64,41 @@ function sharpness({ width, data }: Frame, corners: Float32Array) {
     }
   }
   return energy / Math.max(1, (right - left) * (bottom - top))
+}
+
+// Map preview coordinates to the centered video square, leaving a quiet zone.
+export function receiptRegion(points: Float32Array, preview: number, side: number) {
+  const [a,b,c,d,e,f,g,h] = points
+  const left = Math.min(a,c,e,g), right = Math.max(a,c,e,g)
+  const top = Math.min(b,d,f,h), bottom = Math.max(b,d,f,h)
+  const margin = Math.max(right - left, bottom - top) * 0.18
+  const scale = side / preview
+  const x = Math.max(0, Math.floor((left - margin) * scale))
+  const y = Math.max(0, Math.floor((top - margin) * scale))
+  const width = Math.min(side, Math.ceil((right + margin) * scale)) - x
+  const height = Math.min(side, Math.ceil((bottom + margin) * scale)) - y
+  return { x, y, width, height }
+}
+
+export function createScanPlan() {
+  let last: Float32Array | undefined
+  let seen = -Infinity
+  let nextWide = 350
+  let misses = 0
+  return (points: Float32Array | undefined, elapsed: number) => {
+    if (points) {
+      last = points
+      seen = elapsed
+      misses = 0
+    } else if (elapsed - seen > 300) {
+      last = undefined
+    }
+    // Periodically bypass the geometry detector, even with an unstable lock.
+    const wide = elapsed >= nextWide
+    if (wide) nextWide = elapsed + (last ? 600 : 450)
+    const delay = last ? 110 : Math.min(200, 110 + 15 * misses++)
+    return { region: last, wide, delay }
+  }
 }
 
 export function createCaptureGate(side: number, save: () => void) {

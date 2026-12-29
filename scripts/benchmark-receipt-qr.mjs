@@ -6,17 +6,88 @@ import { compileFunction } from 'node:vm'
 import sharp from 'sharp'
 import jsQR from 'jsqr'
 import { prepareZXingModule, readBarcodes } from 'zxing-wasm/reader'
+import { createCaptureGate, createScanPlan, receiptCorners, receiptRegion, scanReceipt } from '../lib/receipt-qr.ts'
 import { parseReceiptQr } from '../lib/receipts.ts'
 
 const require = createRequire(import.meta.url)
 const z = require('@zxing/library')
 const file = process.argv[2]
 if (!file) throw new Error('Pass a local receipt image path')
-const source = sharp(file).autoOrient().removeAlpha().toColourspace('srgb')
+
 prepareZXingModule({ overrides: {
   wasmBinary: readFileSync(require.resolve('zxing-wasm/reader/zxing_reader.wasm')),
 } })
 
+// node scripts/benchmark-receipt-qr.mjs --camera
+// Static synthetic frames. Simulate timer delays independently of decoder CPU time.
+async function benchmarkCamera() {
+  const receipt = 't=20260101T1200&s=1.00&fn=1234567890123456&i=12345&fp=1234567890&n=1'
+  const matrix = new z.QRCodeWriter().encode(receipt, z.BarcodeFormat.QR_CODE, 0, 0, new Map())
+  const side = 1080
+  function cropBounds(points) {
+    const { x, y, width, height } = receiptRegion(points, 400, side)
+    return { left: x, top: y, width, height }
+  }
+  const rows = []
+  for (const moduleSize of [3, 4, 5, 6, 12]) {
+    const width = matrix.getWidth() * moduleSize
+    const row = { width, oldHits: 0, newHits: 0, cropHits: 0, wideHits: 0 }
+    const oldTimes = [], newTimes = [], delays = []
+    for (let shift = 0; shift < 12; shift++) {
+      const offset = Math.floor((side - width) / 2) + shift
+      const data = Buffer.alloc(side * side, 255)
+      for (let y = 0; y < width; y++) {
+        for (let x = 0; x < width; x++) {
+          if (matrix.get(Math.floor(x / moduleSize), Math.floor(y / moduleSize)))
+            data[(offset + y) * side + offset + x] = 0
+        }
+      }
+      const image = sharp(data, { raw: { width: side, height: side, channels: 1 } })
+      const preview = await pixels(image.clone().resize(400))
+      const corners = receiptCorners(preview)
+      const full = await pixels(image.clone())
+      const decode = async (frame, recover, times) => {
+        const start = performance.now()
+        const result = await scanReceipt({ frame, recover })
+        times.push(performance.now() - start)
+        return result === receipt
+      }
+      const oldGate = createCaptureGate(400, () => {})
+      if ([0, 110, 220].some(t => oldGate(preview, corners, t) === 'capture') &&
+          await decode(full, true, oldTimes)) row.oldHits++
+      const plan = createScanPlan()
+      const gate = createCaptureGate(400, () => {})
+      for (let t = 0; t <= 1000;) {
+        const phase = gate(preview, corners, t)
+        const step = plan(corners, t)
+        const capture = phase === 'capture'
+        if (capture || step.wide || step.region) {
+          const input = capture ? full : step.wide ? await pixels(image.clone().resize(800))
+            : await pixels(image.clone().extract(cropBounds(step.region))
+              .resize(800, 800, { fit: 'inside', withoutEnlargement: true }))
+          if (await decode(input, capture, newTimes)) {
+            row.newHits++
+            if (!capture) row[step.wide ? 'wideHits' : 'cropHits']++
+            delays.push(t)
+            break
+          }
+        }
+        t += step.delay
+      }
+    }
+    const median = times => times.length ? +times.sort((a,b) => a-b)[Math.floor(times.length / 2)].toFixed(2) : null
+    rows.push({ ...row, oldWaitMs: row.oldHits ? 220 : null, newWaitMs: median(delays),
+      oldDecodeMs: median(oldTimes), newDecodeMs: median(newTimes) })
+    if (row.newHits < row.oldHits) process.exitCode = 1
+  }
+  console.table(rows)
+}
+
+if (file === '--camera') {
+  await benchmarkCamera()
+  process.exit(process.exitCode ?? 0)
+}
+const source = sharp(file).autoOrient().removeAlpha().toColourspace('srgb')
 // Run qr-scanner's bundled fallback decoder synchronously, without browser IPC.
 async function scannerFallback() {
   const { createWorker } = await import('qr-scanner/qr-scanner-worker.min.js')

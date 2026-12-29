@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { prepareZXingModule } from 'zxing-wasm/reader'
 import { BarcodeFormat, QRCodeWriter } from '@zxing/library'
-import { createCaptureGate, receiptCorners, scanReceipt } from '../lib/receipt-qr.ts'
+import { createCaptureGate, createScanPlan, receiptCorners, receiptRegion, scanReceipt } from '../lib/receipt-qr.ts'
 
 prepareZXingModule({ overrides: {
   wasmBinary: Uint8Array.from(readFileSync(new URL(import.meta.resolve('zxing-wasm/reader/zxing_reader.wasm')))).buffer,
@@ -124,4 +124,30 @@ test('distinguishes unrelated QR from blank frame', async () => {
   assert.equal(await scanReceipt({ frame, recover: true }), 'hello')
   frame.data.fill(255)
   assert.equal(await scanReceipt({ frame, recover: true }), '')
+})
+
+test('starts with an immediate crop and expires stale coordinates after a brief loss', () => {
+  const plan = createScanPlan()
+  const corners = new Float32Array([100, 100, 300, 100, 300, 300, 100, 300])
+  assert.deepEqual(plan(corners, 0), { region: corners, wide: false, delay: 110 })
+  assert.equal(plan(undefined, 110).region, corners)
+  assert.equal(plan(undefined, 301).region, undefined)
+  assert.equal(plan(undefined, 400).wide, true)
+  assert.equal(plan(undefined, 510).wide, false)
+  assert.equal(plan(undefined, 900).wide, true)
+  assert.equal(plan(corners, 1010).delay, 110)
+})
+
+test('maps rotated preview bounds to the video square with a clamped margin', () => {
+  assert.deepEqual(receiptRegion(new Float32Array([200,100,300,200,200,300,100,200]), 400, 1200),
+    { x: 192, y: 192, width: 816, height: 816 })
+  assert.deepEqual(receiptRegion(new Float32Array([5,5,395,5,395,395,5,395]), 400, 1080),
+    { x: 0, y: 0, width: 1080, height: 1080 })
+})
+
+test('permits a direct read without any detected corners', async () => {
+  const plan = createScanPlan()
+  assert.equal(plan(undefined, 0).wide, false)
+  assert.equal(plan(undefined, 350).wide, true)
+  assert.equal(await scanReceipt({ frame: makeFrame(receipt), recover: false }), receipt)
 })

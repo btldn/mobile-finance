@@ -31,15 +31,25 @@ function createDecoder() {
     worker = undefined
     pending?.(null)
   }
+  function startWorker() {
+    return worker ??= new Worker(new URL('../../lib/receipt-qr.worker.ts', import.meta.url))
+  }
   return {
+    warm() {
+      try {
+        startWorker().onerror = () => { fallback = true; close() }
+      } catch {
+        fallback = true
+      }
+    },
     stop() {
       stopped = true
       close()
     },
-    async read(canvas: HTMLCanvasElement, context: CanvasRenderingContext2D) {
+    async read(canvas: HTMLCanvasElement, context: CanvasRenderingContext2D, recover = true) {
       if (!fallback) {
         try {
-          const decoder = worker ??= new Worker(new URL('../../lib/receipt-qr.worker.ts', import.meta.url))
+          const decoder = startWorker()
           const frame = context.getImageData(0, 0, canvas.width, canvas.height)
           const result = await new Promise<string | null>((resolve) => {
             const timeout = window.setTimeout(close, 8000)
@@ -50,7 +60,7 @@ function createDecoder() {
             }
             decoder.onmessage = event => pending?.(event.data)
             decoder.onerror = decoder.onmessageerror = close
-            decoder.postMessage({ frame, recover: true } satisfies ScanRequest, [frame.data.buffer])
+            decoder.postMessage({ frame, recover } satisfies ScanRequest, [frame.data.buffer])
           })
           if (result !== null) return result
         } catch {
@@ -77,7 +87,7 @@ export function ReceiptScanner({ onRead, busy }: { onRead: (value: string) => vo
   const photo = useRef<ReturnType<typeof createDecoder> | null>(null)
   useEffect(() => () => { photo.current?.stop(); photo.current = null }, [])
   const video = useRef<HTMLVideoElement>(null)
-  const still = useRef<HTMLCanvasElement>(null)
+
   const [camera, setCamera] = useState(false)
   const [deviceId, setDeviceId] = useState('')
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([])
@@ -122,17 +132,19 @@ export function ReceiptScanner({ onRead, busy }: { onRead: (value: string) => vo
   })
 
   useEffect(() => {
-    if (!camera || !video.current || !still.current) return
+    if (!camera || !video.current) return
     let cancelled = false
     let stream: MediaStream | undefined
     let timer: number | undefined
     const target = video.current
-    const canvas = still.current
+    const canvas = document.createElement('canvas')
+    const quick = document.createElement('canvas')
     let decoder: ReturnType<typeof createDecoder> | undefined
     function stop() {
       cancelled = true
       decoder?.stop()
       canvas.width = 0
+      quick.width = 0
       window.clearTimeout(timer)
       stream?.getTracks().forEach((track) => track.stop())
       target.srcObject = null
@@ -169,15 +181,20 @@ export function ReceiptScanner({ onRead, busy }: { onRead: (value: string) => vo
         void navigator.mediaDevices.enumerateDevices?.().then(list => {
           if (!cancelled) setDevices(list.filter(d => d.kind === 'videoinput' && d.deviceId))
         }).catch(() => {})
-        const { receiptCorners, createCaptureGate } = await import('@/lib/receipt-qr')
+        decoder = createDecoder()
+        decoder.warm()
+        const { receiptCorners, createCaptureGate, createScanPlan, receiptRegion } = await import('@/lib/receipt-qr')
         if (cancelled) return
         const preview = document.createElement('canvas')
         const size = 400
         preview.width = preview.height = size
         const small = preview.getContext('2d', { willReadFrequently: true })
         const context = canvas.getContext('2d', { willReadFrequently: true })
-        if (!context || !small) return fail('Не удалось обработать видео. Попробуй выбрать фото.')
-        const started = Date.now()
+        const fast = quick.getContext('2d', { willReadFrequently: true })
+        if (!context || !small || !fast) return fail('Не удалось обработать видео. Попробуй выбрать фото.')
+        const started = performance.now()
+        const plan = createScanPlan()
+        const reader = decoder
         const gate = createCaptureGate(size, () => {
           const { videoWidth: width, videoHeight: height } = target
           const side = Math.min(width, height)
@@ -192,36 +209,45 @@ export function ReceiptScanner({ onRead, busy }: { onRead: (value: string) => vo
           if (target.readyState >= 2 && width && height && target.currentTime !== lastTime) {
             lastTime = target.currentTime
             const side = Math.min(width, height)
+            const left = (width - side) / 2, top = (height - side) / 2
             let value = ''
+            let delay = 110
             try {
-              small.drawImage(target, (width - side) / 2, (height - side) / 2, side, side, 0, 0, size, size)
+              small.drawImage(target, left, top, side, side, 0, 0, size, size)
               const frame = small.getImageData(0, 0, size, size)
               small.clearRect(0, 0, size, size)
-              const phase = gate(frame, receiptCorners(frame), performance.now())
+              const now = performance.now()
+              const corners = receiptCorners(frame)
+              const phase = gate(frame, corners, now)
               frame.data.fill(0)
+              const step = plan(corners, now - started)
+              delay = step.delay
               if (phase === 'search' && canvas.width) canvas.width = 0
-              if (phase !== 'capture') {
-                setStatus(phase === 'hold' ? 'Не двигай камеру…' : Date.now() - started > 5000
-                  ? 'Помести весь код в кадр. Измени расстояние или убери блики.' : guide)
-                timer = window.setTimeout(scan, 110)
-                return
+              setLocked(!!step.region)
+              if (phase === 'capture') {
+                // Use the sharpest full-resolution still for difficult prints.
+                value = await reader.read(canvas, context)
+                canvas.width = 0
+              } else if (step.wide || step.region) {
+                const area = step.wide || !step.region
+                  ? { x: 0, y: 0, width: side, height: side }
+                  : receiptRegion(step.region, size, side)
+                const scale = Math.min(1, 800 / Math.max(area.width, area.height))
+                quick.width = Math.max(1, Math.round(area.width * scale))
+                quick.height = Math.max(1, Math.round(area.height * scale))
+                fast.drawImage(target, left + area.x, top + area.y, area.width, area.height,
+                  0, 0, quick.width, quick.height)
+                value = await reader.read(quick, fast, false)
               }
-              setLocked(true)
-              setStatus('Распознаём QR-код…')
-              // Let the still paint before the synchronous fallback can block the UI.
-              await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
               if (cancelled) return
-              decoder = createDecoder()
-              value = await decoder.read(canvas, context)
-              if (cancelled) return
+              if (!value) {
+                setStatus(step.region ? 'Не двигай камеру…' : now - started > 5000
+                  ? 'Помести весь код в кадр. Измени расстояние или убери блики.' : guide)
+              }
             } catch {
               return fail('Не удалось прочитать видео. Открой камеру снова.')
             } finally {
-              if (decoder) {
-                decoder.stop()
-                decoder = undefined
-                canvas.width = 0
-              }
+              if (quick.width) quick.width = 0
             }
             if (value && parseReceiptQr(value)) {
               stop()
@@ -231,9 +257,7 @@ export function ReceiptScanner({ onRead, busy }: { onRead: (value: string) => vo
               return
             }
             if (value) setStatus('Это не QR-код чека. Наведи камеру на код с чека.')
-            else setStatus('Код пока не читается. Измени расстояние или убери блики.')
-            setLocked(false)
-            timer = window.setTimeout(scan, 700)
+            timer = window.setTimeout(scan, delay)
             return
           }
           timer = window.setTimeout(scan, 150)
@@ -304,8 +328,8 @@ export function ReceiptScanner({ onRead, busy }: { onRead: (value: string) => vo
     {camera && <>
       <div className="relative mx-auto aspect-square w-full max-w-72 overflow-hidden rounded-xl bg-muted">
         <video ref={video} className="size-full object-cover" muted playsInline autoPlay />
-        <canvas ref={still} aria-hidden className="absolute inset-0 size-full" hidden={!locked} />
-        {canFocus && <button type="button" aria-label="Сфокусировать камеру" disabled={adjusting || locked}
+
+        {canFocus && <button type="button" aria-label="Сфокусировать камеру" disabled={adjusting}
           className="absolute inset-0 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           onClick={event => {
             const target = video.current
@@ -319,7 +343,7 @@ export function ReceiptScanner({ onRead, busy }: { onRead: (value: string) => vo
               y: 0.5 + (y - 0.5) * side / target.videoHeight,
             }] })
           }} />}
-        <div aria-hidden className={`pointer-events-none absolute inset-[14%] rounded-xl ring-1 ring-foreground ${locked ? 'border-4 border-success' : 'border-2 border-background'}`} />
+        <div aria-hidden className={`pointer-events-none absolute inset-[14%] rounded-xl ring-1 ring-foreground ${locked ? 'border-4 border-primary' : 'border-2 border-background'}`} />
       </div>
       {active && devices.length > 1 && <NativeSelect aria-label="Камера" value={active.track.getSettings().deviceId ?? deviceId}
         onChange={event => {
@@ -340,7 +364,7 @@ export function ReceiptScanner({ onRead, busy }: { onRead: (value: string) => vo
         {active?.caps.torch && <Button disabled={adjusting} variant={settings.torch ? 'default' : 'outline'}
           aria-pressed={!!settings.torch} onClick={() => void adjust({ torch: !settings.torch })}>Фонарик</Button>}
       </div>}
-      {canFocus && !locked && <p className="text-center text-sm">Коснись кода для фокусировки.</p>}
+      {canFocus && <p className="text-center text-sm">Коснись кода для фокусировки.</p>}
       <p role="status" className="text-center text-sm text-muted-foreground">{status}</p>
     </>}
     <label className="grid gap-1 text-sm font-medium">Фото или скриншот QR
