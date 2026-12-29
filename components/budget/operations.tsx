@@ -1,8 +1,9 @@
 import { useId, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
+import { flushSync } from 'react-dom'
 import { format, isValid, parseISO } from 'date-fns'
 import { ru } from 'date-fns/locale'
-import { CategoryIcon, EmptyState, MoneySummary } from './presentation'
-import { ArrowDownLeft, CalendarDays, Pencil, PiggyBank, Plus, ReceiptText, Wallet } from 'lucide-react'
+import { CategoryIcon, EmptyState } from './presentation'
+import { ArrowDownLeft, CalendarDays, PiggyBank, Plus, ReceiptText, Wallet, X } from 'lucide-react'
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Calendar } from '@/components/ui/calendar'
@@ -12,13 +13,19 @@ import { controlClass, Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { formatDay, isExpense, kindLabels, money, moneyInput, parseMoney, type Budget, type Kind, type Operation } from '@/lib/budget'
+import { payoutKind, formatDay, isExpense, kindLabels, money, moneyInput, parseMoney, type Budget, type Kind, type Operation } from '@/lib/budget'
+import { OperationsDonut } from './expenses-donut'
 import { cn } from '@/lib/utils'
 import { MoneyInput } from './controls'
-import { MonthPicker } from './navigation'
+import { MonthPicker, useMonthTransition } from './navigation'
+import { OperationsSkeleton } from './loading'
 
 const desktopQuery = '(min-width: 48rem)'
 const earliestDate = '1900-01-01'
+function previousDay(today: string) {
+  return new Date(Date.parse(today) - 86400000).toISOString().slice(0, 10)
+}
+
 const kindOptions = Object.entries(kindLabels)
 const transferIcons = {
   income: { Icon: ArrowDownLeft, tone: 'bg-amount-surface' },
@@ -58,40 +65,140 @@ export function Operations({ budget, month, today, setMonth, editable, onEdit, o
   onAdd: () => void
   receiptOperationIds?: string[]
 }) {
-  const days = new Map<string, Operation[]>()
+  const [view, setView] = useState<'income' | 'expenses'>()
+  const [filter, setFilter] = useState<string>()
+  const [focusView, setFocusView] = useState<typeof view>()
+  const transition = useMonthTransition(month, next => {
+    setFocusView(undefined)
+    setMonth(next)
+  }, true, () => setFilter(undefined))
+  const { visibleMonth, leaving } = transition
+  function changeSummary(next?: typeof view) {
+    function update() {
+      setFocusView(next ?? view)
+      setView(next)
+      setFilter(undefined)
+    }
+    if (!document.startViewTransition || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      update()
+      return
+    }
+    document.startViewTransition(() => flushSync(update))
+  }
+  const entries = monthEntries(budget, visibleMonth)
   const totals = { income: 0, expenses: 0, savings: 0, reserve: 0 }
-  for (const entry of monthEntries(budget, month)) {
+  const income = [
+    { id: 'salary', name: 'Зарплата', color: 'var(--chart-salary)', value: 0 },
+    { id: 'advance', name: 'Аванс', color: 'var(--chart-advance)', value: 0 },
+    { id: 'other', name: 'Другие поступления', color: 'var(--chart-other)', value: 0 },
+  ]
+  const expenses = budget.categories.map(({ id, name, icon }, index) => ({
+    id, name, icon: icon ?? id, value: 0,
+    color: `oklch(var(--chart-lightness) var(--chart-chroma) ${(280 + index * 137.5) % 360})`,
+  }))
+  const byCategory = new Map(expenses.map(slice => [slice.id, slice]))
+  for (const entry of entries) {
+    if (entry.kind === 'income') {
+      totals.income += entry.amount
+      const id = payoutKind(entry) ?? 'other'
+      income.find(slice => slice.id === id)!.value += entry.amount
+    } else if (entry.kind === 'savings' || entry.kind === 'reserve') {
+      totals[entry.kind] += entry.amount
+    } else {
+      totals.expenses += entry.amount
+      const slice = byCategory.get(entry.categoryId ?? '')
+      if (slice) slice.value += entry.amount
+    }
+  }
+  const groups = {
+    income: { title: 'Поступления', data: income, tone: 'text-success', sign: '+' },
+    expenses: { title: 'Расходы', data: expenses, tone: 'text-destructive', sign: '−' },
+  }
+  const summary = view && groups[view]
+  const amountLength = Math.max(money(totals.income).length, money(totals.expenses).length)
+  const selected = summary?.data.find(slice => slice.value && slice.id === filter)
+  const days = new Map<string, Operation[]>()
+  for (const entry of entries) {
+    if (view === 'income' && (entry.kind !== 'income' || (selected && (payoutKind(entry) ?? 'other') !== selected.id))) continue
+    if (view === 'expenses' && (!isExpense(entry.kind) || (selected && entry.categoryId !== selected.id))) continue
     const day = days.get(entry.date)
     if (day) day.push(entry)
     else days.set(entry.date, [entry])
-    if (isExpense(entry.kind)) totals.expenses += entry.amount
-    else if (entry.kind === 'income' || entry.kind === 'savings' || entry.kind === 'reserve') totals[entry.kind] += entry.amount
   }
-  const yesterday = new Date(Date.parse(today) - 86400000).toISOString().slice(0, 10)
+  const yesterday = previousDay(today)
   return <div className="grid gap-4">
-    <MonthPicker month={month} onChange={setMonth} />
-    {!days.size ? <Card><EmptyState title="Пока нет операций">
-      {editable && <Button onClick={onAdd}><Plus />Добавить операцию</Button>}
-    </EmptyState></Card> : <>
-      <Card><CardContent className="grid gap-3">
-        <MoneySummary income={totals.income} expenses={totals.expenses} />
-        {(totals.savings > 0 || totals.reserve > 0) && <dl className="grid gap-2 border-t border-border pt-3">
-          {(['savings', 'reserve'] as const).map(kind => totals[kind] > 0 &&
-            <div key={kind} className="flex flex-wrap items-center justify-between gap-1">
-              <dt className="flex items-center gap-2"><OperationIcon kind={kind} className="size-7 [&>svg]:size-4" />{kindLabels[kind]}</dt>
-              <dd className="wrap-anywhere font-semibold tabular-nums">{money(totals[kind])}</dd>
-            </div>)}
-        </dl>}
-      </CardContent></Card>
-      {Array.from(days, ([date, operations]) => <section key={date} className="grid gap-2">
-        <h2 className="px-1 text-xl font-bold tracking-tight">
-          <time dateTime={date}>{date === today ? 'Сегодня' : date === yesterday ? 'Вчера' : formatDay(date)}</time>
-        </h2>
-        <Card className="px-4 sm:px-5">
-          <OperationRows budget={budget} operations={operations} editable={editable} onEdit={onEdit} receiptOperationIds={receiptOperationIds} />
-        </Card>
-      </section>)}
-    </>}
+    <MonthPicker {...transition.picker} />
+    <div className="relative min-w-0" {...transition.region}>
+      {transition.placeholder && <div className="month-placeholder pointer-events-none absolute inset-0 overflow-clip opacity-0"
+        aria-hidden={!leaving}><OperationsSkeleton detail={!!view} /></div>}
+      <div className="month-height grid min-w-0 content-start gap-4" inert={leaving}>
+        <div className="month-height grid min-w-0 content-start gap-4">
+          {!entries.length ? <Card className="month-fade"><EmptyState title="Пока нет операций">
+            {editable && <Button onClick={onAdd}><Plus />Добавить операцию</Button>}
+          </EmptyState></Card> : <>
+            {!view || !summary ? <div key="overview" className={cn('operation-summary month-fade grid grid-cols-2 gap-3',
+              amountLength > 12 && 'max-sm:grid-cols-1', amountLength > 10 && 'max-[360px]:grid-cols-1')}>
+              {(['income', 'expenses'] as const).map(kind => {
+                const { title, data, tone, sign } = groups[kind]
+                return <Card key={kind} className="min-w-0">
+                  <Button variant="ghost" autoFocus={focusView === kind}
+                    className="h-full w-full flex-col items-stretch gap-1 rounded-3xl p-3 text-left hover:bg-accent/40 sm:p-5"
+                    onClick={() => changeSummary(kind)}>
+                    <span style={{ viewTransitionName: `summary-${kind}` }}
+                      className={cn('wrap-anywhere text-lg font-bold tracking-tight tabular-nums sm:text-xl', tone,
+                      amountLength > 10 && amountLength <= 12 && 'min-[361px]:max-sm:text-base')}>{sign}{money(totals[kind])}</span>
+                    <span className="mb-auto">{title}</span>
+                    <span aria-hidden className="mt-3 flex h-2.5 overflow-hidden rounded-full bg-muted">
+                      {data.filter(slice => slice.value).sort((a, b) => b.value - a.value).map(slice =>
+                        <span key={slice.id} style={{ flex: slice.value, backgroundColor: slice.color }} />)}
+                    </span>
+                  </Button>
+                </Card>
+              })}
+            </div> : <Card key={view} className="operation-summary" onKeyDown={event => {
+              if (event.key === 'Escape') changeSummary()
+            }}>
+              <CardContent>
+                <div className="flex items-start justify-between gap-2">
+                  <h2 className="month-fade min-w-0 font-medium">
+                    <strong style={{ viewTransitionName: `summary-${view}` }}
+                      className={cn('block wrap-anywhere text-2xl tracking-tight tabular-nums sm:text-3xl', summary.tone)}>
+                      {summary.sign}{money(totals[view])}
+                    </strong>
+                    {summary.title}
+                  </h2>
+                  <Button autoFocus={focusView === view} size="icon" variant="ghost" className="bg-muted" aria-label="Все операции"
+                    onClick={() => changeSummary()}><X /></Button>
+                </div>
+                {totals[view] > 0 ? <OperationsDonut key={visibleMonth} ready={transition.phase === 'enter'} totalAmount={totals[view]}
+                  data={summary.data.filter(slice => slice.value > 0).sort((a, b) => b.value - a.value)}
+                  selected={selected?.id} onSelect={setFilter} />
+                  : <p className="month-fade py-5 text-center text-muted-foreground">
+                    {view === 'income' ? 'В этом месяце нет поступлений' : 'В этом месяце нет расходов'}
+                  </p>}
+              </CardContent>
+            </Card>}
+            {!view && (totals.savings > 0 || totals.reserve > 0) && <dl className="month-fade grid gap-2 px-2 text-sm">
+              {(['savings', 'reserve'] as const).map(kind => totals[kind] > 0 &&
+                <div key={kind} className="flex flex-wrap items-center justify-between gap-1">
+                  <dt className="flex items-center gap-2"><OperationIcon kind={kind} className="size-7 [&>svg]:size-4" />{kindLabels[kind]}</dt>
+                  <dd className="wrap-anywhere font-semibold tabular-nums">{money(totals[kind])}</dd>
+                </div>)}
+            </dl>}
+          </>}
+        </div>
+        {!!days.size && <div className="month-fade grid gap-4">
+          {Array.from(days, ([date, operations]) => <section key={date} className="grid gap-2">
+            <h2 className="px-1 text-xl font-bold tracking-tight">
+              <time dateTime={date}>{date === today ? 'Сегодня' : date === yesterday ? 'Вчера' : formatDay(date)}</time>
+            </h2>
+            <Card className="px-4 sm:px-5">
+              <OperationRows budget={budget} operations={operations} editable={editable} onEdit={onEdit} receiptOperationIds={receiptOperationIds} />
+            </Card>
+          </section>)}
+        </div>}
+      </div>
+    </div>
   </div>
 }
 
@@ -106,7 +213,7 @@ export function OperationList({ budget, month, limit, receiptOperationIds, onOpe
     : <p className="py-4 text-center text-muted-foreground">За этот месяц операций пока нет.</p>
 }
 
-function OperationRows({ budget, operations, editable, onEdit, receiptOperationIds, onOpenReceipt = onEdit }: {
+function OperationRows({ budget, operations, editable, onEdit, receiptOperationIds, onOpenReceipt }: {
   onOpenReceipt?: (operation: Operation) => void
   budget: Budget
   operations: Operation[]
@@ -123,24 +230,34 @@ function OperationRows({ budget, operations, editable, onEdit, receiptOperationI
       const title = operation.note || category?.name || kindLabels[operation.kind]
       const subtitle = onEdit ? (category?.name !== title && category?.name) || kindLabels[operation.kind] : formatDay(operation.date)
       const amount = `${incoming ? '+' : expense ? '−' : ''}${money(operation.amount)}`
-      return <li key={operation.id} className={cn(
-        'grid items-center gap-x-2 py-3 sm:gap-x-4',
-        onEdit ? 'grid-cols-[auto_minmax(0,1fr)_auto] min-[420px]:grid-cols-[auto_minmax(0,1fr)_fit-content(40%)_auto]'
-          : 'grid-cols-[auto_minmax(0,1fr)_fit-content(45%)] lg:py-4',
-      )}>
-        <OperationIcon kind={operation.kind} categoryId={category?.icon ?? category?.id} className={onEdit ? 'max-[420px]:row-span-2' : undefined} />
+      const icon = <OperationIcon kind={operation.kind} categoryId={category?.icon ?? category?.id} />
+      const amountClass = cn('wrap-anywhere text-base font-bold tabular-nums', incoming && 'text-success', expense && 'text-destructive')
+      const rowClass = 'grid grid-cols-[auto_minmax(0,1fr)_fit-content(45%)] items-center gap-x-2 py-3 sm:gap-x-4'
+      if (onEdit) return <li key={operation.id}>
+        <Button variant="ghost" className={cn(rowClass, 'w-full rounded-xl px-0 text-left active:bg-muted disabled:opacity-100')}
+          disabled={!hasReceipt && !editable}
+          aria-label={`${hasReceipt ? 'Открыть чек' : 'Изменить операцию'} «${title}», ${amount}, ${formatDay(operation.date)}`}
+          onClick={() => onEdit(operation)}>
+          {icon}
+          <span className="min-w-0 wrap-anywhere">
+            <span className="block text-base font-semibold">{title}</span>
+            {subtitle !== title && <span className="block text-xs font-normal text-muted-foreground">{subtitle}</span>}
+            {hasReceipt && <span className="flex items-center gap-1 text-xs"><ReceiptText aria-hidden />Открыть чек</span>}
+          </span>
+          <span className={cn(amountClass, 'text-right')}>{amount}</span>
+        </Button>
+      </li>
+      return <li key={operation.id} className={cn(rowClass, 'lg:py-4')}>
+        {icon}
         <div className="min-w-0">
           <p className="wrap-anywhere text-base font-semibold">{title}</p>
           {subtitle !== title && <p className="wrap-anywhere text-xs text-muted-foreground">{subtitle}</p>}
         </div>
-        <p className={cn('wrap-anywhere text-base font-bold tabular-nums', onEdit && 'max-[420px]:col-start-2', incoming && 'text-success', expense && 'text-destructive')}>{amount}</p>
-        {hasReceipt && onOpenReceipt ? <Button variant="ghost"
+        <p className={amountClass}>{amount}</p>
+        {hasReceipt && onOpenReceipt && <Button variant="ghost"
           className="col-start-2 -mb-2 w-fit justify-self-start rounded-lg px-0 underline underline-offset-4"
           aria-label={`Открыть чек «${title}», ${amount}, ${formatDay(operation.date)}`}
-          onClick={() => onOpenReceipt(operation)}><ReceiptText aria-hidden />Открыть чек</Button>
-          : onEdit && <Button className="max-[420px]:col-start-3 max-[420px]:row-span-2 max-[420px]:row-start-1" variant="ghost" size="icon"
-            disabled={!editable} aria-label={`Изменить операцию «${title}», ${amount}, ${formatDay(operation.date)}`}
-            onClick={() => onEdit(operation)}><Pencil /></Button>}
+          onClick={() => onOpenReceipt(operation)}><ReceiptText aria-hidden />Открыть чек</Button>}
       </li>
     })}
   </ul>

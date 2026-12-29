@@ -1,6 +1,11 @@
 @import "tailwindcss";
 
 :root {
+  --chart-lightness: 71%;
+  --chart-chroma: 0.13;
+  --chart-salary: #52bba1;
+  --chart-advance: #71b3ed;
+  --chart-other: #b19be8;
   --background: #fff;
   --foreground: #121216;
   --card: #fff;
@@ -31,6 +36,11 @@
 }
 
 :root[data-theme="dark"] {
+  --chart-lightness: 78%;
+  --chart-chroma: 0.12;
+  --chart-salary: #74d4b8;
+  --chart-advance: #97caff;
+  --chart-other: #cab4ff;
   color-scheme: dark;
   --background: #131519;
   --foreground: #f1f3f7;
@@ -286,6 +296,37 @@ button:not(:disabled) { cursor: pointer; }
 }
 
 @keyframes dialog-fade { from { opacity: 0; } }
+.donut-arc {
+  transform-origin: 120px 120px;
+  filter: drop-shadow(0 2px 8px color-mix(in srgb, currentColor 32%, transparent));
+}
+@media (prefers-reduced-motion: no-preference) {
+  ::view-transition-group(summary-income),
+  ::view-transition-group(summary-expenses) {
+    animation-duration: 220ms;
+    animation-timing-function: ease-out;
+  }
+  @supports not (view-transition-name: none) {
+    .operation-summary { animation: dialog-fade 180ms ease-out; }
+  }
+  .donut-reveal {
+    animation: donut-sweep 850ms 100ms cubic-bezier(.22,.48,.36,1) backwards;
+  }
+  .donut-arc {
+    animation: donut-glow 250ms 750ms ease-out backwards;
+    transition: opacity 180ms ease-out, stroke-width 180ms ease-out;
+  }
+  .donut-details {
+    animation: dialog-fade 200ms 800ms ease-out backwards;
+    transition: opacity 180ms ease-out;
+  }
+  @keyframes donut-sweep {
+    from { stroke-dasharray: 0 1; stroke-width: 36; opacity: 0; }
+    5% { opacity: 1; }
+    85% { stroke-width: 36; }
+  }
+  @keyframes donut-glow { from { filter: none; } }
+}
 @keyframes dialog-fade-out { to { opacity: 0; } }
 @keyframes dialog-enter { from { opacity: 0; transform: translateY(var(--dialog-offset)); } }
 @keyframes step-forward { from { opacity: 0; transform: translateX(1rem); } }

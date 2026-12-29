@@ -3,6 +3,22 @@ import { test } from 'node:test'
 import { deleteCategory, budgetHistory, categoryTotals, dashboard, eventsForMonth, initialBudget, ledger, monthlyComparison, monthlyPlan, parseMoney, payoutLimitsForMonth, payoutPeriod, scheduledDate, setSavingsSkipped, shiftMonth, workingDays, type Budget } from '../lib/budget.ts'
 import { backupSchema, budgetSchema } from '../lib/validation.ts'
 
+test('Сводка расходов учитывает аренду и копейки только за выбранный месяц, исключает переводы и доходы', () => {
+  const budget = structuredClone(initialBudget)
+  const base = { date: '2026-12-10', note: '' }
+  budget.operations.push(
+    { ...base, id: '1', kind: 'expense', categoryId: 'food', amount: 1099 },
+    { ...base, id: '2', kind: 'expense', categoryId: 'food', amount: 2 },
+    { ...base, id: '3', kind: 'rent', categoryId: 'housing', amount: 5050 },
+    { ...base, id: '4', kind: 'expense', categoryId: 'food', amount: 99, date: '2026-11-30' },
+    { ...base, id: '5', kind: 'income', amount: 9000 },
+    { ...base, id: '6', kind: 'reserve', amount: 2000 },
+    { ...base, id: '7', kind: 'savings', amount: 500 },
+  )
+  const spent = budget.categories.map(c => categoryTotals(budget, c, '2026-12').spent)
+  assert.deepEqual(spent.filter(Boolean).sort((a, b) => b - a), [5050, 1101])
+})
+
 test('Аванс из старой выписки учитывает выходные и позволяет пропустить накопления', () => {
   const budget = structuredClone(initialBudget)
   budget.forecast = { salary: 100000, bonus: 0, tax: 0, savings: 2000, workdays: {} }
