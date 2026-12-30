@@ -134,8 +134,8 @@ export function Dashboard({ receiptOperationIds, onOpenReceipt, budget, today, m
   ] as const
   const remaining = allocating ? checklist.slice(1) : checklist
   const payoutDetails = (
-    <Card className="month-height month-fade min-w-0">
-      <CardContent className="grid grid-cols-1 gap-2">
+    <Card className="month-height month-fade min-w-0 lg:self-stretch">
+      <CardContent className="grid grid-cols-1 gap-2 lg:has-[>div:first-child>details]:py-2">
         {completed.length > 0 && <section className="not-first:pt-2" aria-labelledby="completed-payout-heading">
           <h3 id="completed-payout-heading" className="mb-1 text-xl font-bold tracking-tight">Выполнено</h3>
           <EventList categories={budget.categories} events={completed} today={today} editable={editable} onEvent={onEvent} />
@@ -144,7 +144,7 @@ export function Dashboard({ receiptOperationIds, onOpenReceipt, budget, today, m
         {income.operation && optional.length > 0 && !emptyPlan && <Disclosure title="Добавить вне плана">
           <EventList categories={budget.categories} events={optional} today={today} editable={editable} onEvent={onEvent} />
         </Disclosure>}
-        <div className="grid grid-cols-1 gap-1">
+        <div className="grid grid-cols-1 gap-1 lg:first:has-[>details]:gap-0">
           {emptyPlan
             ? <p>Остаток до распределения · {money(summary.spendable)}</p>
             : <AvailableBreakdown summary={summary} />}
@@ -243,7 +243,7 @@ export function Dashboard({ receiptOperationIds, onOpenReceipt, budget, today, m
           </Button>)}
       </section>
       {payoutDetails}
-      <section aria-labelledby="recent-heading" className="min-w-0 lg:rounded-3xl lg:bg-card lg:px-5 lg:py-2">
+      <section aria-labelledby="recent-heading" className="min-w-0 lg:self-stretch lg:rounded-3xl lg:bg-card lg:px-5 lg:py-2">
         <div className="flex items-center justify-between">
           <h2 id="recent-heading" className="text-base font-semibold">Последние операции</h2>
           <Button variant="ghost" onClick={() => { setMonth(dashboardMonth); onAll() }}>Все <ChevronRight /></Button>
@@ -316,7 +316,7 @@ export function Dashboard({ receiptOperationIds, onOpenReceipt, budget, today, m
 }
 
 function PayoutReconciliation({ income, actions, distributed }: { income: Event; actions: Event[]; distributed: boolean }) {
-  if (!distributed || !income.operation) return <p className="text-xs text-muted-foreground">Сверка плана и факта не завершена.</p>
+  if (!distributed || !income.operation) return <p className="text-xs text-muted-foreground lg:[details+&]:py-4 lg:text-sm">Сверка плана и факта не завершена.</p>
 
   let plan = income.template.amount
   let fact = income.operation.amount
@@ -340,7 +340,7 @@ function PayoutReconciliation({ income, actions, distributed }: { income: Event;
 
 function AvailableBreakdown({ summary }: { summary: ReturnType<typeof dashboard> }) {
   const { limitRemaining } = summary
-  return <Disclosure title="Как рассчитано" className="text-sm">
+  return <Disclosure title="Как рассчитано" className="text-sm lg:[&>summary]:text-base">
     <div className="grid gap-3 text-xs text-muted-foreground">
       <dl className="grid gap-2">
         <div className="flex flex-wrap justify-between gap-x-2">

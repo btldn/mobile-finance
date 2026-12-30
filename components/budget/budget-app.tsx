@@ -13,7 +13,7 @@ import { api, ApiError, cachedSnapshot, createId, readLocal, signoutKey, snapsho
 import { Categories } from './categories'
 import { takeReceiptLink, type ReceiptLink } from '@/lib/receipt-qr-link'
 import { Field, Notice } from './controls'
-import { DashboardSkeleton } from './loading'
+import { DashboardSkeleton, SidebarSkeleton } from './loading'
 import { Dashboard, eventAsOperation } from './dashboard'
 import { Food, foodCacheKey } from './food'
 import { BottomNav, Sidebar, ScreenHeading, sectionKeys, sections, type ScreenDirection, type Section } from './navigation'
@@ -324,8 +324,10 @@ export function BudgetApp() {
   const month = selectedMonth || planDate.slice(0, 7)
   const editable = mode === 'ready' && !busy
   const editingOperation = !!operation && !!budget?.operations.some(({ id }) => id === operation.id)
-  return <div className={budget && today && month ? 'app-shell' : undefined}>
-    {budget && today && month && <Sidebar active={section} onChange={goTo} />}
+  const hasDashboard = budget && today && month
+  return <div className={mode === 'loading' || hasDashboard ? 'app-shell' : undefined}>
+    {mode === 'loading' ? <SidebarSkeleton count={sectionKeys.length} /> :
+      hasDashboard && <Sidebar active={section} onChange={goTo} />}
     <main className={`app-main app-width px-4 sm:px-6 ${section === 'home' ? 'app-home' : ''}`}
       onTouchStart={startSwipe} onTouchMove={trackSwipe} onTouchEnd={endSwipe} onTouchCancel={cancelSwipe}>
       {mode === 'loading' ? <DashboardSkeleton /> : !budget || !today || !month ? <div className="loaded mx-auto mt-6 grid max-w-sm gap-4 sm:mt-20">
