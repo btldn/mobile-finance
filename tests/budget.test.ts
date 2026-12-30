@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { absencePayments, refreshVacationRates, sickDaily, sickEstimate, vacationDaily, vacationPaymentDate } from '../lib/budget.ts'
 import { deleteCategory, budgetHistory, categoryTotals, dashboard, eventsForMonth, initialBudget, ledger, monthlyComparison, monthlyPlan, parseMoney, payoutLimitsForMonth, payoutPeriod, scheduledDate, setSavingsSkipped, shiftMonth, workingDays, type Budget } from '../lib/budget.ts'
 import { backupSchema, budgetSchema } from '../lib/validation.ts'
 
@@ -236,6 +237,126 @@ test('Досрочная зарплата из выписки открывает
       assert.equal(current.spendable, 10000)
     }
   }
+})
+
+test('отпускные за три календарных дня с переносом назад по календарю выплат', () => {
+  const b = structuredClone(initialBudget)
+  assert.equal(vacationPaymentDate(b, ''), '')
+  assert.equal(vacationPaymentDate(b, '2027-08-16'), '2027-08-13')
+  assert.equal(vacationPaymentDate(b, '2027-08-18'), '2027-08-13')
+  assert.equal(vacationPaymentDate(b, '2027-01-11'), '2026-12-30')
+  assert.equal(vacationPaymentDate(b, '2027-02-23'), '2027-02-20')
+  b.forecast = { salary: 0, bonus: 0, tax: 0, savings: 0, workdays: { '2027-08-13': false, '2027-08-14': true } }
+  assert.equal(vacationPaymentDate(b, '2027-08-18'), '2027-08-14')
+  assert.equal(vacationPaymentDate(b, '2027-08-16'), '2027-08-12')
+})
+
+test('больничный учитывает первую работу, неполный май и стаж на дату начала', () => {
+  const f = { salary: 1_900_000, tax: 1300, bonus: 0, savings: 0, workdays: {} }
+  assert.equal(sickEstimate(f, '2026-05-11').daily, 0)
+  assert.deepEqual(sickEstimate(f, '2026-12-30').years.map(y => y.amount), [0, 0])
+  const next = sickEstimate(f, '2027-01-01')
+  assert.deepEqual(next.years.map(y => y.amount), [0, 14_700_000])
+  assert.equal(sickDaily(next.daily, '2027-01-01', '2027-01'), 93339)
+  assert.equal(sickEstimate(f, '2031-05-11').percent, 60)
+  assert.equal(sickEstimate(f, '2031-05-12').percent, 80)
+  assert.equal(sickEstimate(f, '2034-05-12').percent, 100)
+})
+
+test('минимум больничного меняется по месяцам, ручная ставка остаётся фиксированной', () => {
+  const p = { kind: 'sick' as const, id: 'ill', start: '2026-06-29', end: '2026-07-03', payment: '2026-07-05', daily: 50000 }
+  assert.deepEqual(absencePayments({ ...p, autoDaily: true }, 0).map(e => e.template.amount), [268017, 174794])
+  assert.deepEqual(absencePayments(p, 0).map(e => e.template.amount), [150000, 100000])
+})
+
+test('годовая база хранится в бюджете, ноль отличается от прогноза, подтверждение СФР сохраняет ставку', () => {
+  const b = structuredClone(initialBudget)
+  const p = { kind: 'sick' as const, id: 'ill', start: '2027-04-05', end: '2027-04-10', payment: '2027-04-11', daily: 50000, autoDaily: true }
+  b.forecast = { salary: 100000, tax: 1300, bonus: 0, savings: 0, workdays: {}, absences: [p],
+    sickPay: { hired: '2010-03-01', earnings: { 2025: 0, 2026: 146000000 } } }
+  const parsed = budgetSchema.parse(b)
+  assert.equal(refreshVacationRates(parsed).forecast!.absences![0].daily, 200000)
+  b.operations.push({ id: 'paid', note: '', date: p.payment, kind: 'income', amount: 10000, event: { month: '2027-04', templateId: 'leave-ill-fund' } })
+  assert.equal(refreshVacationRates(b).forecast!.absences![0].daily, 50000)
+  b.forecast.sickPay!.earnings[2026] = -1
+  assert.equal(budgetSchema.safeParse(b).success, false)
+})
+
+test('прогноз отпускных использует 12 предыдущих месяцев и учитывает исключённые дни', () => {
+  const forecast = { salary: 2_200_000, bonus: 0, tax: 1300, savings: 0, workdays: {} }
+  const vacation = { id: 'a', kind: 'vacation' as const, daily: 12345, payment: '2026-10-01', start: '2026-10-05', end: '2026-10-06' }
+  const sick = { ...vacation, id: 'b', kind: 'sick' as const, start: '2026-10-09', end: '2026-10-11' }
+  const plan = { ...forecast, absences: [vacation, sick] }
+  assert.equal(vacationDaily(plan, '2026-10-27'), Math.round(forecast.salary / 29.3))
+  assert.equal(vacationDaily(plan, '2026-11-01'), Math.round((11 * forecast.salary + 1_900_000) / (29.3 * (11 + 26/31))))
+  assert.equal(vacationDaily(plan, '2027-11-01'), Math.round(forecast.salary / 29.3))
+  const dailyPlan = { ...forecast, dailyBonus: 10000 }
+  const days = Array.from({ length: 12 }, (_, i) => workingDays(shiftMonth('2026-01', i), {}).total)
+  assert.equal(vacationDaily(dailyPlan, '2027-01-01'), Math.round((12 * forecast.salary + days.reduce((a,b) => a+b) * 10000) / 351.6))
+})
+
+test('авторасчёт сохраняется в бюджете и не меняет ручную ставку и подтверждённые выплаты', () => {
+  const b = structuredClone(initialBudget)
+  const p = { id: 'a', kind: 'vacation' as const, daily: 12345, payment: '2026-10-01', start: '2026-10-05', end: '2026-10-06' }
+  b.forecast = { salary: 2_930_000, bonus: 0, tax: 1300, savings: 0, workdays: {}, absences: [
+    p, { ...p, id: 'b', autoDaily: true, start: '2026-10-07', end: '2026-10-08' },
+    { ...p, id: 'c', autoDaily: true, start: '2026-10-12', end: '2026-10-13' },
+  ] }
+  b.operations.push({ id: 'paid', note: '', date: p.payment, kind: 'income', amount: 20000, event: { month: '2026-10', templateId: 'leave-b-main' } })
+  const updated = refreshVacationRates(budgetSchema.parse(b))
+  assert.deepEqual(updated.forecast?.absences?.map(a => a.daily), [12345, 12345, 100000])
+  assert.equal(eventsForMonth(updated, '2026-10').find(e => e.template.id === 'leave-c-main')?.template.amount, 174000)
+})
+
+test('отпуск уменьшает оклад и дневную премию, отдельная выплата не меняет график накоплений', () => {
+  const b = structuredClone(initialBudget)
+  const vacation = { id: 'a', kind: 'vacation' as const, start: '2026-10-26', end: '2026-10-27', payment: '2026-10-22', daily: 20_000 }
+  b.forecast = { salary: 2_200_000, dailyBonus: 10_000, bonus: 0, tax: 1300, savings: 200, workdays: {}, absences: [vacation] }
+  const events = eventsForMonth(b, '2026-10')
+  const leave = events.find(e => e.template.id === 'leave-a-main')!
+  assert.equal(leave.template.amount, 34_800)
+  assert.equal(events.find(e => e.template.id === 'advance')!.template.amount, 957_000)
+  assert.equal(eventsForMonth(b, '2026-11').find(e => e.template.id === 'salary')!.template.amount, 957_000)
+  assert.equal(monthlyPlan(b, '2026-10')!.income, 1_948_800)
+  assert.equal(budgetHistory(b, '2026-10-22').payoutPlan.savings % 200, 0)
+  b.operations.push({ id: 'pay', note: '', date: leave.date, kind: 'income', amount: 35_000, event: { month: leave.month, templateId: leave.template.id } })
+  assert.equal(budgetSchema.safeParse(b).success, true)
+  assert.equal(eventsForMonth(b, '2026-10').find(e => e.template.id === leave.template.id)?.operation?.amount, 35_000)
+  assert.equal(ledger(b, '2026-10-22').spendable, 35_000)
+  b.forecast.absences = [vacation, { ...vacation, id: 'b', kind: 'sick' }]
+  assert.equal(budgetSchema.safeParse(b).success, false)
+  b.forecast.absences = []
+  assert.equal(budgetSchema.safeParse(b).success, false)
+})
+
+test('праздники исключаются из отпуска, а больничный делится на выплаты один раз при переходе года', () => {
+  const b = structuredClone(initialBudget)
+  const p = { id: 'b', kind: 'vacation' as const, start: '2026-12-30', end: '2027-01-11', payment: '2026-12-25', daily: 10000 }
+  b.forecast = { salary: 330000, bonus: 0, tax: 0, savings: 0, workdays: {}, absences: [p] }
+  const amount = (month: string, id: string) => eventsForMonth(b, month).find(e => e.template.id === id)?.template.amount
+  assert.equal(amount('2026-12', 'leave-b-main'), 50000)
+  assert.equal(amount('2027-01', 'advance'), 88000)
+  b.forecast.absences = [{ ...p, kind: 'sick', payment: '2027-01-20', fundPayment: '2027-02-01' }]
+  assert.equal(amount('2027-01', 'leave-b-main'), 30000)
+  assert.equal(amount('2027-02', 'leave-b-fund'), 100000)
+  assert.equal(dashboard(b, '2027-01-20').income.template.id, 'advance')
+  assert.equal(budgetSchema.safeParse(b).success, true)
+})
+
+test('daily bonus follows the earning month and rounds tax on the advance and monthly gross', () => {
+  const budget = structuredClone(initialBudget)
+  budget.forecast = { salary: 2_000_100, bonus: 999, dailyBonus: 10_000, tax: 1300, savings: 0, workdays: {} }
+  const amount = (month: string, id: string) => eventsForMonth(budget, month).find(e => e.template.id === id)!.template.amount
+  assert.equal(budgetSchema.parse(budget).forecast?.dailyBonus, 10_000)
+  assert.equal(budgetSchema.safeParse({ ...budget, forecast: { ...budget.forecast, dailyBonus: -1 } }).success, false)
+  assert.equal(monthlyPlan(budget, '2026-12')?.income, 1_931_500)
+  assert.equal(amount('2026-12', 'advance'), 870_050)
+  assert.equal(amount('2027-01', 'salary'), 1_061_450)
+  assert.equal(monthlyPlan(budget, '2027-01')?.income, 1_870_600)
+  budget.forecast.dailyBonus = 0
+  assert.equal(monthlyPlan(budget, '2026-12')?.income, 1_740_100)
+  delete budget.forecast.dailyBonus
+  assert.equal(monthlyPlan(budget, '2026-12')?.income, 1_740_956)
 })
 
 test('early salary moves calendar receipts but leaves both monthly budgets unchanged', () => {

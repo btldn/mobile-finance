@@ -1,4 +1,4 @@
-import { isWorkday } from './production-calendar.ts'
+import { isHoliday, isWorkday } from './production-calendar.ts'
 
 export type Kind = 'income' | 'expense' | 'reserve' | 'savings' | 'rent'
 export const iconLabels = {
@@ -60,6 +60,16 @@ export type Operation = {
   categoryId?: string
   event?: { templateId: string; month: string; skipSavings?: boolean }
 }
+export type Absence = {
+  id: string
+  kind: 'vacation' | 'sick'
+  start: string
+  end: string
+  daily: number
+  autoDaily?: boolean
+  payment: string
+  fundPayment?: string
+}
 export type Budget = {
   startDate?: string
   openingBalance: number
@@ -71,6 +81,10 @@ export type Budget = {
   forecast?: {
     salary: number
     bonus: number
+    dailyBonus?: number
+    sickPay?: { hired: string; earnings: Record<string, number> }
+    absences?: Absence[]
+    vacationDays?: Record<string, number>
     tax: number
     savings: number
     workdays: Record<string, boolean>
@@ -165,7 +179,17 @@ export function workingDays(month: string, calendar: NonNullable<Budget['forecas
 }
 
 function payoutDate(budget: Budget, month: string, day: number) {
-  const scheduled = scheduledDate(month, day)
+  return workdayOnOrBefore(budget, scheduledDate(month, day))
+}
+
+export function vacationPaymentDate(budget: Budget, start: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(start)) return ''
+  const date = new Date(start)
+  date.setUTCDate(date.getUTCDate() - 3)
+  return workdayOnOrBefore(budget, date.toISOString().slice(0, 10))
+}
+
+function workdayOnOrBefore(budget: Budget, scheduled: string) {
   const date = new Date(scheduled)
   let result = scheduled
   while (!isWorkday(result, budget.forecast?.workdays)) {
@@ -175,17 +199,173 @@ function payoutDate(budget: Budget, month: string, day: number) {
   return result
 }
 
-function monthlyNetPay({ salary, bonus, tax }: NonNullable<Budget['forecast']>) {
-  return Math.round((salary + bonus) * (10_000 - tax) / 10_000)
+function payrollDays(forecast: NonNullable<Budget['forecast']>, month: string) {
+  return workbookWorkdays.get(month) ?? workingDays(month, forecast.workdays)
 }
 
-function salarySplit(forecast: NonNullable<Budget['forecast']>, month: string) {
-  const { first, total } = workbookWorkdays.get(month) ?? workingDays(month, forecast.workdays)
+function afterTax(gross: number, tax: number) {
+  // Сумма в копейках, ставка в сотых долях процента, НДФЛ в целых рублях.
+  const rubles = (BigInt(gross) * BigInt(tax) + 500_000n) / 1_000_000n
+  return Math.max(0, gross - Number(rubles) * 100)
+}
+
+function monthlyNetPay({ salary, bonus, dailyBonus, tax }: NonNullable<Budget['forecast']>, days: number) {
+  if (dailyBonus === undefined) return Math.round((salary + bonus) * (10_000 - tax) / 10_000)
+  return afterTax(salary + dailyBonus * days, tax)
+}
+
+export function absenceDays(period: Absence, workdays: Record<string, boolean>, prefix = '') {
+  let paid = 0, missed = 0, first = 0
+  for (let time = Date.parse(period.start); time <= Date.parse(period.end); time += 86400000) {
+    const date = new Date(time).toISOString().slice(0, 10)
+    if (!date.startsWith(prefix) || (period.kind === 'vacation' && isHoliday(date))) continue
+    paid++
+    if (isWorkday(date, workdays)) {
+      missed++
+      if (Number(date.slice(-2)) <= 15) first++
+    }
+  }
+  return { paid, missed, first }
+}
+
+export const defaultHireDate = '2026-05-12'
+const wageFloor: Record<number, number> = { 2026: 2_709_300, 2027: 2_893_500 }
+const earningsCap: Record<number, number> = { 2024: 222_500_000, 2025: 275_900_000, 2026: 297_900_000 }
+
+export function sickEstimate(forecast: NonNullable<Budget['forecast']>, start: string) {
+  const hired = forecast.sickPay?.hired ?? defaultHireDate
+  const year = Number(start.slice(0, 4))
+  const anniversary = (years: number) => scheduledDate(shiftMonth(hired.slice(0, 7), years * 12), Number(hired.slice(-2)))
+  const percent = start >= anniversary(8) ? 100 : start >= anniversary(5) ? 80 : 60
+  const years = [year - 2, year - 1].map(y => {
+    if (y < Number(hired.slice(0, 4))) return { year: y, amount: 0, estimated: false }
+    const entered = forecast.sickPay?.earnings[y]
+    const cap = earningsCap[y] ?? Infinity
+    if (entered !== undefined) return { year: y, amount: Math.min(entered, cap), estimated: false }
+    let gross = 0
+    for (let m = 1; m <= 12; m++) {
+      const month = `${y}-${twoDigits(m)}`
+      if (month < hired.slice(0, 7)) continue
+      const pay = monthEarnings(forecast, month, hired)
+      gross += pay.gross
+    }
+    for (const p of forecast.absences ?? []) {
+      if (p.kind === 'vacation' && p.payment.startsWith(String(y)) && p.start >= hired) {
+        gross += absenceDays(p, forecast.workdays).paid * p.daily
+      }
+    }
+    return { year: y, amount: Math.min(gross, cap), estimated: true }
+  })
+  const minimum = wageFloor[year] ?? (year > 2027 ? wageFloor[2027] : 0)
+  const base = Math.max(years[0].amount + years[1].amount, minimum * 24)
+  const daily = start < hired ? 0 : Math.round(Math.round(base / 730) * percent / 100)
+  return { years, percent, hired, daily, minimum, provisional: !wageFloor[year] }
+}
+
+// МРОТ на дату начала болезни, число дней — в конкретном месяце болезни.
+export function sickDaily(base: number, start: string, month: string) {
+  const year = Number(start.slice(0, 4))
+  const minimum = wageFloor[year] ?? (year > 2027 ? wageFloor[2027] : 0)
+  return Math.max(base, Math.round(minimum / Number(scheduledDate(month, 31).slice(-2))))
+}
+
+export function absencePayments(period: Absence, tax: number) {
+  const { paid } = absenceDays(period, {})
+  const vacation = period.kind === 'vacation'
+  function gross(days: number, offset: number) {
+    if (vacation || !period.autoDaily) return period.daily * days
+    let amount = 0
+    for (let i = offset; i < offset + days; i++) {
+      const month = new Date(Date.parse(period.start) + i * 86400000).toISOString().slice(0, 7)
+      amount += sickDaily(period.daily, period.start, month)
+    }
+    return amount
+  }
+  const payment = (part: string, name: string, days: number, date: string) => ({
+    date, month: date.slice(0, 7),
+    template: { id: `leave-${period.id}-${part}`, kind: 'income' as const, name,
+      day: Number(date.slice(-2)), amount: afterTax(gross(days, part === 'fund' ? 3 : 0), tax) } as Template,
+  })
+  const payments = [payment('main', vacation ? 'Отпускные' : 'Больничный · работодатель',
+    vacation ? paid : Math.min(3, paid), period.payment)]
+  if (!vacation && paid > 3) payments.push(payment('fund', 'Больничный · СФР', paid - 3, period.fundPayment ?? period.payment))
+  return payments
+}
+
+function monthEarnings(forecast: NonNullable<Budget['forecast']>, month: string, hired?: string) {
+  const { first, total } = payrollDays(forecast, month)
+  let worked = total, early = first, excluded = 0
+  if (hired?.startsWith(month)) {
+    for (let day = 1; day < Number(hired.slice(-2)); day++) {
+      if (isWorkday(`${month}-${twoDigits(day)}`, forecast.workdays)) worked--
+    }
+    worked = Math.max(0, worked)
+  }
+  for (const period of forecast.absences ?? []) {
+    if (period.start.slice(0, 7) > month || period.end.slice(0, 7) < month) continue
+    if (hired && period.end < hired) continue
+    const days = absenceDays(hired && period.start < hired ? { ...period, start: hired } : period, forecast.workdays, month)
+    worked = Math.max(0, worked - days.missed)
+    early = Math.max(0, early - days.first)
+    excluded += days.paid
+  }
+  const salary = total ? Math.round(forecast.salary * worked / total) : forecast.salary
+  const bonus = forecast.dailyBonus === undefined
+    ? hired?.startsWith(month) && total ? Math.round(forecast.bonus * worked / total) : forecast.bonus
+    : forecast.dailyBonus * worked
+  return { first, total, early, worked, excluded, gross: salary + bonus }
+}
+
+// Прогноз по текущим условиям оплаты. Поступления на руки не заменяют начисления.
+export function vacationDaily(forecast: NonNullable<Budget['forecast']>, start: string) {
+  let gross = 0, months = 0
+  for (let offset = -12; offset < 0; offset++) {
+    const month = shiftMonth(start.slice(0, 7), offset)
+    const days = Number(scheduledDate(month, 31).slice(-2))
+    const pay = monthEarnings(forecast, month)
+    if (pay.excluded >= days) continue
+    gross += pay.gross
+    months += (days - pay.excluded) / days
+  }
+  return months ? Math.round(gross / (29.3 * months)) : 0
+}
+
+export function refreshVacationRates(budget: Budget): Budget {
+  const { forecast } = budget
+  if (!forecast?.absences?.some(p => p.autoDaily)) return budget
+  const confirmed = new Set(budget.operations.map(op => op.event?.templateId))
+  const absences = forecast.absences.map(p => {
+    if (!p.autoDaily || p.kind !== 'vacation' || confirmed.has(`leave-${p.id}-main`)) return p
+    const daily = vacationDaily(forecast, p.start)
+    return daily ? { ...p, daily } : p
+  })
+  const updated = { ...forecast, absences }
+  updated.absences = absences.map(p => {
+    if (p.kind !== 'sick' || !p.autoDaily || confirmed.has(`leave-${p.id}-main`) || confirmed.has(`leave-${p.id}-fund`)) return p
+    const { daily } = sickEstimate(updated, p.start)
+    return daily ? { ...p, daily } : p
+  })
+  return { ...budget, forecast: updated }
+}
+
+export function salarySplit(forecast: NonNullable<Budget['forecast']>, month: string) {
+  const { first, total, worked, early, gross } = monthEarnings(forecast, month)
+  if (worked < total) {
+    const net = afterTax(gross, forecast.tax)
+    const advance = Math.min(net, afterTax(Math.round(forecast.salary * early / total), forecast.tax))
+    return { advance, salary: net - advance }
+  }
+  const net = monthlyNetPay(forecast, total)
+  if (forecast.dailyBonus !== undefined) {
+    const gross = total ? Math.round(forecast.salary * first / total) : 0
+    const advance = Math.min(net, afterTax(gross, forecast.tax))
+    return { advance, salary: net - advance }
+  }
   const netRate = BigInt(10_000 - forecast.tax)
   const denominator = BigInt(total) * 10_000n
   const numerator = BigInt(forecast.salary) * BigInt(first) * netRate
   const advance = total ? Number((numerator + denominator / 2n) / denominator) : 0
-  return { advance, salary: monthlyNetPay(forecast) - advance }
+  return { advance, salary: net - advance }
 }
 
 export function fixedExpenseTemplate(budget: Budget, categoryId: string) {
@@ -286,6 +466,7 @@ export function ledger(budget: Budget, through: string) {
 export function payoutKind(op: Operation) {
   if (op.kind !== 'income') return
   const template = op.event?.templateId
+  if (template?.startsWith('leave-')) return
   if (template === 'advance' || template === 'salary') return template
   if (/аванс/i.test(op.note)) return 'advance'
   if (/зарплат|заработн|з\/п/i.test(op.note)) return 'salary'
@@ -328,6 +509,12 @@ export function setSavingsSkipped(budget: Budget, incomeId: string, skip: boolea
       : operation) }
 }
 
+function leaveEvents(forecast: NonNullable<Budget['forecast']>, month: string) {
+  return (forecast.absences ?? [])
+    .filter(p => p.payment.startsWith(month) || p.fundPayment?.startsWith(month))
+    .flatMap(p => absencePayments(p, forecast.tax)).filter(event => event.month === month)
+}
+
 function plannedEventsForMonth(budget: Budget, month: string) {
   let amounts: Record<string, number> = {}
   const { forecast } = budget
@@ -355,7 +542,7 @@ function plannedEventsForMonth(budget: Budget, month: string) {
         : template.kind === 'income' ? payoutDate(budget, month, template.day) : scheduledDate(month, template.day),
       month,
     }
-  }).sort(compareEvents)
+  }).concat(forecast ? leaveEvents(forecast, month) : []).sort(compareEvents)
 }
 
 function compareEvents(first: { date: string; template: Template }, second: { date: string; template: Template }) {
@@ -368,7 +555,9 @@ function basePlan(budget: Budget, month: string) {
   // Переносы выплат влияют на календарь поступлений, но не на месячные лимиты.
   const manualTotal = (kind: 'income' | 'savings' | 'reserve') =>
     budget.templates.reduce((sum, template) => template.kind === kind ? sum + template.amount : sum, 0)
-  const income = budget.forecast ? monthlyNetPay(budget.forecast) : manualTotal('income')
+  const pay = budget.forecast && salarySplit(budget.forecast, month)
+  const income = budget.forecast && pay ? pay.salary + pay.advance +
+    leaveEvents(budget.forecast, month).reduce((sum, e) => sum + e.template.amount, 0) : manualTotal('income')
   const savings = budget.forecast?.savings ?? manualTotal('savings')
   const reserve = budget.forecast ? rent : manualTotal('reserve')
   return { income, expenses, everyday, savings, reserve, spare: income - expenses - savings }
@@ -397,6 +586,7 @@ export function payoutPlanThrough(budget: Budget, fromMonth: string, through: st
       if (template.kind !== 'income' || date < start || date > through) continue
       const savingsId = template.id === 'salary' ? 'savings-first' : 'savings-second'
       plan.income += template.amount
+      if (template.id.startsWith('leave-')) continue
       plan.savings += events.find((event) => event.template.id === savingsId)!.template.amount
     }
   }
@@ -483,7 +673,7 @@ export function dashboard(budget: Budget, today: string) {
     .sort(compareEvents)
   const bills = events.filter(({ template, operation }) => !operation && isExpense(template.kind) && (!budget.forecast || template.amount > 0))
   const upcoming = bills.find(({ date }) => date >= today)
-  const payouts = events.filter(({ template }) => template.kind === 'income')
+  const payouts = events.filter(({ template }) => template.id === 'salary' || template.id === 'advance')
   const income = payouts.findLast(({ date }) => date === period.start)!
   const group = payoutGroups.find(({ id }) => id === income.template.id)!
   const nextPayoutName = payouts.find(({ date }) => date === period.end)?.template.id === 'advance' ? 'аванса' : 'зарплаты'

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { iconLabels, initialBudget, isExpense, workingDays } from './budget.ts'
+import { absenceDays, absencePayments, defaultHireDate, iconLabels, initialBudget, isExpense, workingDays } from './budget.ts'
 
 const id = z.string().regex(/^[a-z0-9-]{1,64}$/)
 const month = z.string().regex(/^(?:19|20|21)\d{2}-(?:0[1-9]|1[0-2])$/)
@@ -22,6 +22,17 @@ export const budgetSchema = z.object({
   forecast: z.object({
     salary: amount,
     bonus: amount,
+    dailyBonus: amount.optional(),
+    sickPay: z.object({
+      hired: date,
+      earnings: z.record(z.string().regex(/^(19|20|21)\d{2}$/), amount),
+    }).optional(),
+    vacationDays: z.record(z.string().regex(/^(19|20|21)\d{2}$/), z.number().int().min(0).max(366)).optional(),
+    absences: z.array(z.object({
+      id: id.max(48), kind: z.enum(['vacation', 'sick']), start: date, end: date,
+      payment: date, fundPayment: date.optional(), daily: amount.min(1),
+      autoDaily: z.boolean().optional(),
+    })).max(500).optional(),
     tax: z.number().int().min(0).max(10_000),
     savings: amount,
     workdays: z.record(date, z.boolean()),
@@ -34,6 +45,7 @@ export const budgetSchema = z.object({
   const operations = new Set<string>()
   const events = new Set<string>()
   const skippedSavings = new Set<string>()
+  const leaveEvents = new Set<string>()
 
   if (!categoryIds.has('other') || !categoryIds.has('food')) reject('Нельзя удалить системную категорию.')
   if (categoryIds.size !== budget.categories.length || categoryNames.size !== budget.categories.length) {
@@ -48,6 +60,26 @@ export const budgetSchema = z.object({
   }
   if (budget.forecast) {
     const { workdays } = budget.forecast
+    const ids = new Set<string>()
+    let last = ''
+    for (const period of [...budget.forecast.absences ?? []].sort((a, b) => a.start.localeCompare(b.start))) {
+      if (period.autoDaily && period.kind === 'sick' && period.start < (budget.forecast.sickPay?.hired ?? defaultHireDate)) {
+        reject('Больничный начинается раньше даты трудоустройства.')
+        break
+      }
+      if (period.start <= last || ids.has(period.id) || period.end < period.start ||
+          Date.parse(period.end) - Date.parse(period.start) >= 366 * 86400000 ||
+          !absenceDays(period, workdays).paid) {
+        reject('Проверь даты отсутствия. Периоды не должны пересекаться или превышать 366 дней.')
+        break
+      }
+      last = period.end
+      ids.add(period.id)
+      for (const event of absencePayments(period, budget.forecast.tax)) {
+        if (event.template.amount > 99_999_999_999) reject('Сумма выплаты слишком велика.')
+        leaveEvents.add(`${event.template.id}:${event.month}`)
+      }
+    }
     const dates = Object.keys(workdays)
     if (dates.length > 3660) reject('В календаре можно сохранить до 3 660 поправок.')
     else if ([...new Set(dates.map((day) => day.slice(0, 7)))].some((month) => !workingDays(month, workdays).total)) {
@@ -85,7 +117,8 @@ export const budgetSchema = z.object({
       skippedSavings.add(`${templateId === 'salary' ? 'savings-first' : 'savings-second'}:${month}`)
     }
     const key = `${operation.event.templateId}:${operation.event.month}`
-    if (events.has(key) || templates.get(operation.event.templateId)?.kind !== operation.kind) {
+    const expected = leaveEvents.has(key) ? 'income' : templates.get(operation.event.templateId)?.kind
+    if (events.has(key) || expected !== operation.kind) {
       reject('Событие уже подтверждено или тип операции не соответствует плану.')
       break
     }

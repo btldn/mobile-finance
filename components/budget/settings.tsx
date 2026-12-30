@@ -1,4 +1,9 @@
 import { Illustration } from '@/components/ui/illustration'
+import { Calendar } from '@/components/ui/calendar'
+import { ru } from 'react-day-picker/locale'
+import { ChevronLeft, Palmtree } from 'lucide-react'
+import { isHoliday, isWorkday } from '@/lib/production-calendar'
+import { absenceDays, absencePayments, defaultHireDate, formatDay, localDate, moneyInput, refreshVacationRates, salarySplit, shiftMonth, sickDaily, sickEstimate, vacationDaily, vacationPaymentDate, type Absence } from '@/lib/budget'
 import { CategoryIcon, Disclosure, SegmentedControl, StatusBadge } from './presentation'
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type RefObject } from 'react'
 import {
@@ -14,12 +19,13 @@ import {
   type Budget, type Template,
 } from '@/lib/budget'
 import { backupSchema } from '@/lib/validation'
-import { api, readLocal, writeLocal } from '@/lib/client'
+import { api, createId, readLocal, writeLocal } from '@/lib/client'
 import { matchKey, preview, readPdf, readTransactions, type Draft } from '@/lib/statement'
-import { Field, MoneyInput, Notice } from './controls'
+import { Field, MoneyInput, Notice, Select } from './controls'
 import type { ScreenDirection } from './navigation'
 
 const iconColors = {
+  leave: 'bg-success-surface',
   statement: 'bg-reserve-surface',
   income: 'bg-amount-surface', payments: 'bg-savings-surface', limits: 'bg-expense-surface',
   calendar: 'bg-reserve-surface', manual: 'bg-muted', backup: 'bg-muted', account: 'bg-muted',
@@ -32,6 +38,7 @@ const templateGroups = [
 ]
 
 export const settingsSections = {
+  leave: { label: 'Отпуска и больничные', icon: Palmtree },
   statement: { label: 'Импорт выписки', icon: Upload },
   income: { label: 'Доход и остаток', icon: Wallet },
   payments: { label: 'Платежи и накопления', icon: PiggyBank },
@@ -45,7 +52,7 @@ export const settingsSections = {
 export type SettingsSection = keyof typeof settingsSections
 
 const groups = [
-  { title: 'Бюджет', items: ['income', 'payments', 'limits', 'calendar', 'manual'] },
+  { title: 'Бюджет', items: ['income', 'payments', 'limits', 'calendar', 'leave', 'manual'] },
   { title: 'Данные и доступ', items: ['statement', 'backup', 'account'] },
 ] as const
 
@@ -67,6 +74,383 @@ function readWorkdays(data: FormData) {
     }
   }
   return workdays
+}
+
+const monthNames = Array.from({ length: 12 }, (_, i) =>
+  new Intl.DateTimeFormat('ru', { month: 'long' }).format(new Date(2026, i, 1)))
+
+function LeavePlanner({ budget, today, editable, busy, onSave }: {
+  budget: Budget; today: string; editable: boolean; busy: boolean; onSave: (budget: Budget) => Promise<void>
+}) {
+  const forecast = budget.forecast!
+  const periods = forecast.absences ?? []
+  const [year, setYear] = useState(Number(today.slice(0, 4)))
+  const [anchor, setAnchor] = useState('')
+  const [hover, setHover] = useState('')
+  const [draft, setDraft] = useState<Absence>()
+  const [error, setError] = useState('')
+  const calendar = useRef<HTMLDivElement>(null)
+  const allowance = forecast.vacationDays?.[year] ?? 28
+  const planned = periods.filter(p => p.kind === 'vacation')
+    .reduce((sum, p) => sum + absenceDays(p, forecast.workdays, String(year)).paid, 0)
+  const find = (date: string) => periods.find(p => p.start <= date && date <= p.end)
+  const [from, to] = [anchor, hover || anchor].sort()
+  function band(date: string) {
+    if (anchor && date >= from && date <= to) return { start: from, end: to, kind: 'preview' }
+    return find(date)
+  }
+  function pick(day: Date) {
+    const date = localDate(day)
+    const existing = find(date)
+    if (!editable || existing) {
+      if (existing) setDraft(existing)
+      setAnchor('')
+      return
+    }
+    if (!anchor) {
+      setAnchor(date)
+      setHover(date)
+      return
+    }
+    const [start, end] = [anchor, date].sort()
+    setAnchor('')
+    setDraft({ id: createId(), start, end, kind: 'vacation', payment: vacationPaymentDate(budget, start),
+      daily: 0, autoDaily: true })
+  }
+  async function saveAllowance(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const value = Number(new FormData(event.currentTarget).get('days'))
+    setError('')
+    try {
+      await onSave({ ...budget, forecast: { ...forecast, vacationDays: { ...forecast.vacationDays, [year]: value } } })
+    } catch (e) { setError(e instanceof Error ? e.message : 'Не удалось сохранить дни.') }
+  }
+  return <Card className="leave-planner @container min-w-0">
+    <style>{`
+      @media (min-width: 80rem) {
+        .app-shell:has(.leave-planner) { max-width: 94rem; }
+        .app-main:has(.leave-planner) { width: 100%; }
+      }
+    `}</style>
+    <CardContent className="grid min-w-0 gap-4">
+      <div className="flex items-center justify-between">
+        <Button size="icon" variant="ghost" aria-label="Предыдущий год" disabled={year <= 1901} onClick={() => setYear(year - 1)}><ChevronLeft /></Button>
+        <h2 className="text-xl font-bold" aria-live="polite">{year}</h2>
+        <Button size="icon" variant="ghost" aria-label="Следующий год" disabled={year >= 2198} onClick={() => setYear(year + 1)}><ChevronRight /></Button>
+      </div>
+      <dl className="grid grid-cols-3 gap-1 text-center">
+        {['Положено', 'В плане', 'Осталось'].map((label, i) => <div key={label}>
+          <dt className="text-xs text-muted-foreground">{label}</dt>
+          <dd className="text-xl font-semibold tabular-nums">{[allowance, planned, allowance - planned][i]}</dd>
+        </div>)}
+      </dl>
+      <Disclosure animated title={`Дни отпуска на ${year} год`}>
+        <form key={year} className="flex items-end gap-2" onSubmit={saveAllowance}>
+          <Field label="С учётом переноса"><Input name="days" type="number" required min={0} max={366} defaultValue={allowance} disabled={!editable} /></Field>
+          <Button type="submit" variant="outline" disabled={!editable || busy}>Сохранить</Button>
+        </form>
+      </Disclosure>
+      <SickSettings key={year} year={year} budget={budget} editable={editable} busy={busy} onSave={onSave} />
+      {error && <Notice error>{error}</Notice>}
+      <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
+        {Object.entries({ 'Отпуск': 'bg-success', 'Больничный': 'bg-amount-surface', 'Выходной': 'bg-muted', 'Праздник': 'bg-destructive' }).map(([label, color]) =>
+          <span key={label} className="flex items-center gap-1"><span className={`size-3 rounded-sm ${color}`} />{label}</span>)}
+      </div>
+      <Select aria-label="Перейти к месяцу" value="" onChange={event => {
+        const grid = calendar.current?.querySelectorAll('table')[Number(event.target.value)]
+        grid?.parentElement?.scrollIntoView({ block: 'center' })
+        grid?.querySelector('button')?.focus({ preventScroll: true })
+      }}>
+        <option value="" disabled>Перейти к месяцу</option>
+        {monthNames.map((name, i) => <option key={name} value={i}>{name[0].toUpperCase() + name.slice(1)}</option>)}
+      </Select>
+      <div className="flex items-center justify-between gap-1 text-sm" aria-live="polite">
+        {anchor ? <>С {formatDay(anchor)} · выбери конец<Button variant="ghost" onClick={() => setAnchor('')}>Сбросить</Button></>
+          : editable ? 'Выбери начало и конец периода или открой сохранённый.' : 'Просмотр сохранённых периодов'}
+      </div>
+      <div ref={calendar} onKeyDown={e => { if (e.key === 'Escape') setAnchor('') }}>
+        <Calendar key={year} locale={ru} month={new Date(year, 0, 1)} numberOfMonths={12} hideNavigation disableNavigation
+          showOutsideDays={false} onDayClick={pick}
+          onDayMouseEnter={date => { if (anchor) setHover(localDate(date)) }}
+          onDayFocus={date => { if (anchor) setHover(localDate(date)) }}
+          classNames={{
+            months: 'grid grid-cols-1 gap-x-4 gap-y-6 @min-[34rem]:grid-cols-2 @min-[45rem]:grid-cols-3 @min-[69rem]:grid-cols-6',
+            month_caption: 'text-center font-semibold capitalize',
+            month_grid: 'mt-1 w-full table-fixed border-separate border-spacing-x-0 border-spacing-y-0.5',
+            hidden: 'invisible bg-transparent!',
+            day_button: 'w-full h-10 @min-[34rem]:h-8 @min-[69rem]:h-6 @min-[69rem]:text-xs rounded-md focus-visible:outline-2 focus-visible:outline-ring',
+          }}
+          modifiers={{
+            free: d => !band(localDate(d)),
+            rest: d => !isWorkday(localDate(d), forecast.workdays) && !band(localDate(d)),
+            holiday: d => isHoliday(localDate(d)),
+            vacation: d => band(localDate(d))?.kind === 'vacation',
+            sick: d => band(localDate(d))?.kind === 'sick',
+            preview: d => band(localDate(d))?.kind === 'preview',
+            bandStart: d => band(localDate(d))?.start === localDate(d),
+            bandEnd: d => band(localDate(d))?.end === localDate(d),
+          }}
+          modifiersClassNames={{
+            rest: 'rounded-md bg-muted text-muted-foreground', holiday: '[&_button]:text-destructive',
+            free: '[&_button:hover]:bg-accent/50',
+            vacation: 'bg-success/25 text-success', sick: 'bg-amount-surface',
+            preview: 'bg-accent', bandStart: 'rounded-l-full', bandEnd: 'rounded-r-full',
+          }} />
+      </div>
+      {draft && <LeaveEditor initial={draft} budget={budget} busy={busy} editable={editable}
+        onClose={() => setDraft(undefined)} onSave={onSave} />}
+    </CardContent>
+  </Card>
+}
+
+function LeaveEditor({ initial, budget, editable, busy, onClose, onSave }: {
+  initial: Absence; budget: Budget; editable: boolean; busy: boolean
+  onClose: () => void; onSave: (budget: Budget) => Promise<void>
+}) {
+  const forecast = budget.forecast!
+  const periods = forecast.absences ?? []
+  const others = periods.filter(p => p.id !== initial.id)
+  const editing = others.length !== periods.length
+  const confirmed = budget.operations.some(op => op.event?.templateId.startsWith(`leave-${initial.id}-`))
+  const locked = !editable || confirmed || busy
+  const [draft, setDraft] = useState(initial)
+  const [rate, setRate] = useState(initial.daily ? moneyInput(initial.daily) : '')
+  const [manual, setManual] = useState(!initial.autoDaily)
+  const [error, setError] = useState('')
+  const [deleting, setDeleting] = useState(false)
+  const sick = draft.kind === 'sick'
+  const automatic = !manual
+  const validStart = draft.start.length === 10
+  const sickness = sick && validStart ? sickEstimate({ ...forecast, absences: others }, draft.start) : null
+  const estimate = sickness?.daily ?? (!sick && validStart
+    ? vacationDaily({ ...forecast, absences: others }, draft.start) : 0)
+  const base = confirmed ? initial.daily : estimate
+  const shownRate = sick && base && validStart && (!confirmed || initial.autoDaily)
+    ? sickDaily(base, draft.start, draft.start.slice(0, 7)) : base
+  let daily = automatic ? (confirmed ? initial.daily : estimate) : 0
+  if (!automatic) {
+    try { daily = parseMoney(rate) } catch { /* Незаконченный ввод */ }
+  }
+  const period = { ...draft, daily, autoDaily: automatic || undefined }
+  const length = (Date.parse(period.end) - Date.parse(period.start)) / 86400000 + 1
+  const invalid = period.start < '1900-01-01' || period.end > '2199-12-31' || !(length > 0 && length <= 366) ? 'Выбери от 1 до 366 календарных дней.'
+    : others.some(p => p.start <= period.end && p.end >= period.start) ? 'Уже есть период на эти даты.' : ''
+  const days = invalid ? null : absenceDays(period, forecast.workdays)
+  const fund = sick && length > 3
+  const saved = { ...period, fundPayment: fund ? period.fundPayment ?? period.end : undefined }
+  const payments = days?.paid && period.payment && (!fund || saved.fundPayment) ? absencePayments(saved, forecast.tax) : []
+  const withPeriods = (absences: Absence[]) => ({ ...budget, forecast: { ...forecast, absences } })
+  const before = withPeriods(others)
+  const after = withPeriods([...others, saved])
+  const months = new Set(payments.map(p => p.month))
+  if (days) {
+    for (let m = period.start.slice(0, 7); m <= period.end.slice(0, 7); m = shiftMonth(m, 1)) months.add(m)
+  }
+  async function commit(remove: boolean) {
+    if (locked) return
+    setError('')
+    try {
+      await onSave(refreshVacationRates(remove ? before : after))
+      onClose()
+    } catch (e) { setError(e instanceof Error ? e.message : 'Не удалось сохранить период.') }
+  }
+  return <ResponsiveDialog open busy={busy} onClose={onClose} title={editing ? 'Изменить период' : 'Новый период'}>
+    <div className="grid gap-4 text-sm">
+      <SegmentedControl<Absence['kind']> label="Вид отсутствия" disabled={locked} value={period.kind}
+        options={[['vacation', 'Отпуск'], ['sick', 'Больничный']]} onChange={kind => {
+          if (kind === period.kind) return
+          const previous = kind === initial.kind ? initial : undefined
+          setManual(!!previous && !previous.autoDaily)
+          setRate(previous?.daily ? moneyInput(previous.daily) : '')
+          setDraft({ ...draft, kind, payment: kind === 'sick' ? period.end : vacationPaymentDate(budget, period.start) })
+        }} />
+      <div className="grid grid-cols-2 gap-2">
+        <Field label="Начало"><Input type="date" disabled={locked} value={draft.start} onChange={e => {
+          const start = e.target.value
+          setDraft({ ...draft, start, payment: sick ? draft.payment : vacationPaymentDate(budget, start) })
+        }} /></Field>
+        <Field label="Конец"><Input type="date" disabled={locked} value={draft.end} onChange={e => setDraft({ ...draft, end: e.target.value })} /></Field>
+      </div>
+      {invalid ? <Notice error>{invalid}</Notice> : days && <p>{length} календ. дн. · оплачивается {days.paid} · пропущено рабочих {days.missed}</p>}
+      {days?.paid === 0 && <Notice error>В выбранном отпуске только праздники.</Notice>}
+      <div className="grid gap-1">
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <div>
+            <p className="text-xs text-muted-foreground">{confirmed ? 'Сохранённая ставка' : 'Прогноз за день'} до НДФЛ</p>
+            <strong className="text-2xl tracking-tight tabular-nums">{shownRate ? money(shownRate) : '—'}</strong>
+          </div>
+          {!locked && <Button variant="ghost" onClick={() => {
+            if (!manual) setRate(shownRate ? moneyInput(shownRate) : '')
+            setManual(!manual)
+          }}>{manual ? 'Вернуть авторасчёт' : 'Указать вручную'}</Button>}
+        </div>
+        {!confirmed && sickness && automatic && daily > 0 && <div className="flex flex-wrap gap-1.5">
+          <StatusBadge tone="neutral">По стажу · {sickness.percent}%</StatusBadge>
+          {shownRate > estimate && <StatusBadge tone="success">По МРОТ</StatusBadge>}
+          {sickness.provisional && <StatusBadge tone="warning">{sickness.minimum ? 'МРОТ 2027 г.' : 'Без МРОТ'}</StatusBadge>}
+        </div>}
+        {automatic && !daily && draft.start && <Notice>{sickness && draft.start < sickness.hired
+          ? 'Больничный начинается до трудоустройства. Проверь даты или параметры больничных.'
+          : 'Не хватает данных для прогноза. Укажи ставку вручную или проверь настройки дохода.'}</Notice>}
+      </div>
+      {!automatic && <Field label={sick ? 'Пособие за день до НДФЛ, ₽' : 'Средний дневной заработок до НДФЛ, ₽'}>
+        <MoneyInput value={rate} placeholder="0,00" disabled={locked} onChange={e => setRate(e.target.value)} />
+      </Field>}
+      <Disclosure animated title="Ожидаемые даты выплат">
+        <Field label={sick ? 'Работодатель' : 'Отпускные'}><Input type="date" disabled={locked} value={draft.payment}
+          onChange={e => setDraft({ ...draft, payment: e.target.value })} /></Field>
+        {fund && <Field label="СФР"><Input type="date" disabled={locked} value={saved.fundPayment}
+          onChange={e => setDraft({ ...draft, fundPayment: e.target.value })} /></Field>}
+      </Disclosure>
+      {!automatic && rate && !daily && <Notice error>Введи положительную сумму с точностью до копеек.</Notice>}
+      {payments.length > 0 && daily > 0 && <div className="grid min-w-0 gap-3 tabular-nums" aria-live="polite">
+        {[...months].sort().map(month => {
+          const pay = salarySplit(after.forecast, month)
+          const income = monthlyPlan(after, month)!.income
+          const baseline = monthlyPlan(before, month)!.income
+          const delta = income - baseline
+          const leave = payments.filter(p => p.month === month)
+          const other = income - pay.advance - pay.salary - leave.reduce((sum, p) => sum + p.template.amount, 0)
+          const rows = [
+            ...leave.map(({ template, date }) => ({ label: template.name, amount: template.amount, date, color: 'var(--chart-other)' })),
+            ...(other > 0 ? [{ label: 'Другие отпускные и больничные', amount: other, date: '', color: 'var(--muted-foreground)' }] : []),
+            { label: 'Аванс', amount: pay.advance, date: '', color: 'var(--chart-advance)' },
+            { label: 'Зарплата', amount: pay.salary, date: '', color: 'var(--chart-salary)' },
+          ]
+          return <section key={month} className="grid min-w-0 gap-4 rounded-2xl bg-muted px-4 pt-4 pb-1">
+            <div className="grid gap-1">
+              <h3 className="text-sm font-semibold first-letter:uppercase">{formatMonth(month)}</h3>
+              <p className="mt-1 text-xs text-muted-foreground">Доход на руки</p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <strong className="text-2xl tracking-tight wrap-anywhere">{money(income)}</strong>
+                <StatusBadge tone={delta > 0 ? 'success' : delta < 0 ? 'error' : 'neutral'}>
+                  <span className="sr-only">Изменение дохода </span>
+                  {delta === 0 ? 'Без изменений' : `${delta > 0 ? '+' : '−'}${money(Math.abs(delta))}`}
+                </StatusBadge>
+              </div>
+            </div>
+            {income > 0 && <div aria-hidden className="flex h-2.5 gap-0.5 overflow-hidden rounded-full">
+              {rows.filter(row => row.amount > 0).map(row =>
+                <span key={row.label} className="min-w-0.5" style={{ backgroundColor: row.color, flex: row.amount }} />)}
+            </div>}
+            <dl className="grid gap-3">
+              {rows.map(row => <div key={row.label} className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+                <dt className="grid min-w-0 flex-1 grid-cols-[auto_1fr] items-baseline gap-x-2">
+                  <span aria-hidden className="size-2.5 rounded-full" style={{ backgroundColor: row.color }} />
+                  <span className="wrap-anywhere">{row.label}</span>
+                  {row.date && <time dateTime={row.date} className="col-start-2 text-xs text-muted-foreground">{formatDay(row.date)}</time>}
+                </dt>
+                <dd className="ml-auto font-semibold wrap-anywhere">{money(row.amount)}</dd>
+              </div>)}
+            </dl>
+            <Disclosure animated title="Как рассчитано" className="border-t border-border">
+              <p>Без этого периода доход составил бы {money(baseline)} на руки.</p>
+              {!confirmed && !sick && automatic && <p className="text-muted-foreground">Оценка за 12 месяцев до начала отпуска по текущему окладу, премии и отмеченным отсутствиям.</p>}
+              {sickness && automatic && !confirmed && <>
+                <dl className="grid gap-2 tabular-nums">
+                  <div className="flex justify-between gap-2">
+                    <dt>Стаж с {sickness.hired.split('-').reverse().join('.')}</dt>
+                    <dd className="font-semibold">{sickness.percent}%</dd>
+                  </div>
+                  {sickness.years.map(y => <div key={y.year} className="flex flex-wrap justify-between gap-1">
+                    <dt>Заработок за {y.year}{y.estimated && ' (прогноз)'}</dt>
+                    <dd className="font-semibold">{money(y.amount)}</dd>
+                  </div>)}
+                </dl>
+                <p className="text-muted-foreground">Заработок за два года делим на 730 и применяем ставку по стажу.
+                  {shownRate > estimate && ' Получилось меньше минимума, поэтому берём МРОТ и делим на число дней в месяце. Вверху показана ставка за первый месяц.'}</p>
+              </>}
+              {sick && <p className="text-muted-foreground">Первые три дня оплачивает работодатель, с четвёртого — СФР.</p>}
+              <p className="text-muted-foreground">Аванс и зарплата учтены за отработанные дни месяца. Зарплата поступит в следующем платёжном периоде. Отпускные и больничные входят в месяц ожидаемой выплаты.</p>
+            </Disclosure>
+          </section>
+        })}
+      </div>}
+      {error && <Notice error>{error}</Notice>}
+      {confirmed ? <Notice>Выплата подтверждена. Чтобы изменить период, сначала удали связанную операцию.</Notice>
+        : editable && (deleting ? <>
+          <p>Удалить период и пересчитать план?</p>
+          <Button variant="destructive-solid" loading={busy} onClick={() => void commit(true)}>Да, удалить</Button>
+          <Button variant="outline" disabled={busy} onClick={() => setDeleting(false)}>Отмена</Button>
+        </> : <>
+          <Button disabled={!daily || !payments.length} loading={busy} onClick={() => void commit(false)}>Сохранить период</Button>
+          {editing && <Button variant="destructive" disabled={busy} onClick={() => setDeleting(true)}>Удалить период</Button>}
+        </>)}
+    </div>
+  </ResponsiveDialog>
+}
+
+function SickSettings({ year, budget, editable, busy, onSave }: {
+  year: number; budget: Budget; editable: boolean; busy: boolean; onSave: (budget: Budget) => Promise<void>
+}) {
+  const forecast = budget.forecast!
+  const settings = forecast.sickPay
+  const [hired, setHired] = useState(settings?.hired ?? defaultHireDate)
+  const [error, setError] = useState('')
+  const [saved, setSaved] = useState(false)
+  const years = [year - 2, year - 1, year].filter(y => y >= 1900)
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    setError('')
+    try {
+      const earnings = { ...settings?.earnings }
+      for (const y of years) {
+        const value = form.get(String(y))
+        if (value === null) continue
+        if (String(value).trim()) earnings[y] = parseMoney(String(value))
+        else delete earnings[y]
+      }
+      if (forecast.absences?.some(p => p.kind === 'sick' && p.autoDaily && p.start < hired)) {
+        throw new Error('В календаре есть больничный до этой даты трудоустройства.')
+      }
+      await onSave(refreshVacationRates({ ...budget, forecast: { ...forecast, sickPay: { hired, earnings } } }))
+      setSaved(true)
+    } catch (e) { setError(e instanceof Error ? e.message : 'Не удалось сохранить параметры.') }
+  }
+  return <Disclosure animated title="Параметры больничных">
+    <form className="grid gap-3" onSubmit={save} onChange={() => setSaved(false)}>
+      <Field label="Начало непрерывного стажа">
+        <Input type="date" min="1900-01-01" max="2199-12-31" required value={hired}
+          onChange={e => setHired(e.target.value)} disabled={!editable} />
+      </Field>
+      <p className="text-xs text-muted-foreground">Для больничного в {year} году учитываются два предыдущих года. До трудоустройства заработок равен нулю. Оставь поле пустым для прогноза по окладу и премии.</p>
+      <div className="grid gap-3 sm:grid-cols-3">
+        {years.map(y => {
+          const prior = y < Number(hired.slice(0, 4))
+          return <Field key={y} label={`${y} · до НДФЛ, ₽`}>
+            <Input name={String(y)} inputMode="decimal" maxLength={12}
+              defaultValue={settings?.earnings[y] === undefined ? '' : moneyInput(settings.earnings[y])}
+              placeholder={prior ? '0' : 'Авто'} disabled={prior || !editable} />
+          </Field>
+        })}
+      </div>
+      <p className="text-xs text-muted-foreground">Вводи заработок, облагаемый страховыми взносами. Прогноз рассчитан для полной ставки без районного коэффициента.</p>
+      {error && <Notice error>{error}</Notice>}
+      {saved && <Notice success>Параметры сохранены</Notice>}
+      <Button type="submit" variant="outline" loading={busy} disabled={!editable}>Сохранить параметры</Button>
+    </form>
+  </Disclosure>
+}
+
+function BonusFields({ forecast, editable }: { forecast: Budget['forecast']; editable: boolean }) {
+  const [daily, setDaily] = useState(forecast?.dailyBonus !== undefined)
+  return <div className="grid gap-4 sm:grid-cols-2">
+    <Field label="Расчёт премии">
+      <Select value={daily ? 'daily' : 'monthly'} disabled={!editable}
+        onChange={event => setDaily(event.target.value === 'daily')}>
+        <option value="monthly">Фиксированная за месяц</option>
+        <option value="daily">За рабочий день</option>
+      </Select>
+    </Field>
+    <div hidden={daily}>
+      <Field label="Премия за месяц до НДФЛ, ₽"><MoneyInput name="bonus" amount={forecast?.bonus} disabled={!editable || daily} /></Field>
+    </div>
+    <div hidden={!daily}>
+      <Field label="Премия за день до НДФЛ, ₽"><MoneyInput name="dailyBonus" amount={forecast?.dailyBonus} disabled={!editable || !daily} /></Field>
+    </div>
+    {daily && <p className="text-xs text-muted-foreground sm:col-span-2">Ставка умножается на отработанные дни за вычетом отпусков и больничных.</p>}
+  </div>
 }
 
 export function Settings({ receiptOperationIds, section, direction, heading, onOpen, budget, revision, editable, busy, today, onSave, onRestore, onLogout }: {
@@ -100,7 +484,7 @@ export function Settings({ receiptOperationIds, section, direction, heading, onO
   const utilities = budget.templates.find(({ id }) => id === 'utilities')!
   const categories = budget.categories.filter(({ id }) => !fixedExpenseTemplate(budget, id))
   const schedule = budget.templates.filter(({ kind }) => kind === 'income' || isExpense(kind))
-  const requiresForecast = !forecast && (section === 'payments' || section === 'calendar')
+  const requiresForecast = !forecast && (section === 'payments' || section === 'calendar' || section === 'leave')
   const plan = section === 'income' ? monthlyPlan(budget, month) : null
 
   useEffect(() => {
@@ -138,7 +522,10 @@ export function Settings({ receiptOperationIds, section, direction, heading, onO
           const tax = getMoney('tax')
           if (tax > 10_000) throw new Error('Ставка НДФЛ должна быть от 0 до 100%.')
           changes.forecast = {
-            salary: getMoney('salary'), bonus: getMoney('bonus'), tax,
+            absences: forecast?.absences, vacationDays: forecast?.vacationDays, sickPay: forecast?.sickPay,
+            salary: getMoney('salary'), tax,
+            bonus: data.has('bonus') ? getMoney('bonus') : forecast?.bonus ?? 0,
+            ...(data.has('dailyBonus') ? { dailyBonus: getMoney('dailyBonus') } : {}),
             savings: forecast?.savings ?? budget.templates.reduce((sum, template) =>
               template.kind === 'savings' ? sum + template.amount : sum, 0),
             workdays: forecast?.workdays ?? {},
@@ -165,7 +552,7 @@ export function Settings({ receiptOperationIds, section, direction, heading, onO
         default:
           return
       }
-      await onSave({ ...budget, ...changes })
+      await onSave(refreshVacationRates({ ...budget, ...changes }))
       setNotice('Настройки сохранены.')
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Не удалось сохранить настройки.')
@@ -284,7 +671,8 @@ export function Settings({ receiptOperationIds, section, direction, heading, onO
     : requiresForecast ? <Card><CardContent className="grid gap-4">
           <p className="text-sm text-muted-foreground">Включи автоматический расчёт в разделе «Доход и остаток», чтобы редактировать эти параметры.</p>
           <div><Button variant="outline" onClick={() => onOpen('income')}>Открыть «Доход и остаток»</Button></div>
-    </CardContent></Card> : section === 'backup' ? <Card><CardContent className="grid gap-4">
+    </CardContent></Card> : section === 'leave' ? <LeavePlanner budget={budget} today={today} editable={editable} busy={busy} onSave={onSave} />
+    : section === 'backup' ? <Card><CardContent className="grid gap-4">
       <div className="flex items-center gap-3">
         <Illustration name="purse" className="size-20" />
         <p>Сохрани бюджет и операции в файл, чтобы восстановить их на этом устройстве или перенести на другое.</p>
@@ -324,10 +712,8 @@ export function Settings({ receiptOperationIds, section, direction, heading, onO
         </CardContent></Card>
         {forecastMode && <Card><CardContent className="grid gap-4">
           <h2 className="text-lg font-bold">Доходы</h2>
-          <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Месячный оклад до НДФЛ, ₽"><MoneyInput name="salary" amount={forecast?.salary} disabled={!editable} /></Field>
-                <Field label="Ежемесячная премия до НДФЛ, ₽"><MoneyInput name="bonus" amount={forecast?.bonus} disabled={!editable} /></Field>
-          </div>
+          <Field label="Месячный оклад до НДФЛ, ₽"><MoneyInput name="salary" amount={forecast?.salary} disabled={!editable} /></Field>
+          <BonusFields forecast={forecast} editable={editable} />
           <p className="text-xs text-muted-foreground">Аванс — за первую половину месяца. Зарплата и премия — за предыдущий месяц.</p>
           <div className="border-t border-border pt-4">
                 <Field label="НДФЛ для прогноза, %"><MoneyInput name="tax" amount={forecast?.tax ?? 1300} disabled={!editable} /></Field>

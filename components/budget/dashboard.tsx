@@ -84,6 +84,7 @@ export function Dashboard({ receiptOperationIds, onOpenReceipt, budget, today, m
   const events = new Map(eventsForMonth(budget, payoutMonth).map((event) => [event.template.id, event]))
   const limits = payoutLimitsForMonth(budget, payoutMonth)
   const monthlyRent = events.get('rent')!
+  const leave = [...events.values()].filter(e => e.template.id.startsWith('leave-'))
   const showEvent = (event: Event) => !budget.forecast || !!event.operation || event.template.amount > 0
 
   const { income, group, nextPayoutName, actions, pending, optional, distributed } = summary
@@ -302,6 +303,10 @@ export function Dashboard({ receiptOperationIds, onOpenReceipt, budget, today, m
                 </p>}
               </section>
             })}
+            {leave.length > 0 && <section className="grid gap-1 rounded-2xl bg-amount-surface px-3 pt-3 pb-1">
+              <h3 className="font-semibold">Отпуска и больничные</h3>
+              <EventList categories={budget.categories} events={leave} today={today} editable={editable} onEvent={onEvent} />
+            </section>}
             {showEvent(monthlyRent) && <section aria-labelledby="monthly-rent-heading" className="grid gap-1 rounded-2xl bg-muted px-3 pt-3 pb-1">
               <CardTitle id="monthly-rent-heading">Аренда</CardTitle>
               <EventList categories={budget.categories} events={[monthlyRent]} today={today} editable={editable} onEvent={onEvent} separated={false} />

@@ -9,10 +9,15 @@ const daysOff = new Set([
   '2027-11-04', '2027-11-05', '2027-12-31',
 ])
 
+// Перенесённый выходной, в отличие от самого праздника, входит в отпуск.
+export function isHoliday(date: string) {
+  return /-(01-0[1-8]|02-23|03-08|05-0[19]|06-12|11-04)$/.test(date)
+}
+
 export function isWorkday(date: string, overrides?: Record<string, boolean>) {
   const override = overrides?.[date]
   if (override !== undefined) return override
   if (date === '2027-02-20') return true
   const weekday = new Date(date).getUTCDay()
-  return weekday !== 0 && weekday !== 6 && !daysOff.has(date)
+  return weekday !== 0 && weekday !== 6 && !daysOff.has(date) && !isHoliday(date)
 }
