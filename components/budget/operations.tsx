@@ -112,9 +112,11 @@ export function Operations({ budget, month, today, setMonth, editable, onEdit, o
   }
   const groups = {
     income: { title: 'Поступления', data: income, tone: 'text-success', sign: '+' },
-    expenses: { title: 'Расходы', data: expenses, tone: 'text-destructive', sign: '−' },
+    expenses: { title: 'Расходы', data: expenses, tone: totals.expenses < 0 ? 'text-success' : 'text-destructive', sign: totals.expenses < 0 ? '+' : '−' },
   }
   const summary = view && groups[view]
+  const chartData = summary ? summary.data.filter(slice => slice.value > 0).sort((a, b) => b.value - a.value) : []
+  const chartTotal = chartData.reduce((sum, slice) => sum + slice.value, 0)
   const amountLength = Math.max(money(totals.income).length, money(totals.expenses).length)
   const selected = summary?.data.find(slice => slice.value && slice.id === filter)
   const days = new Map<string, Operation[]>()
@@ -146,10 +148,10 @@ export function Operations({ budget, month, today, setMonth, editable, onEdit, o
                     onClick={() => changeSummary(kind)}>
                     <span style={{ viewTransitionName: `summary-${kind}` }}
                       className={cn('wrap-anywhere text-lg font-bold tracking-tight tabular-nums sm:text-xl', tone,
-                      amountLength > 10 && amountLength <= 12 && 'min-[361px]:max-sm:text-base')}>{sign}{money(totals[kind])}</span>
+                      amountLength > 10 && amountLength <= 12 && 'min-[361px]:max-sm:text-base')}>{sign}{money(Math.abs(totals[kind]))}</span>
                     <span className="mb-auto">{title}</span>
                     <span aria-hidden className="mt-3 flex h-2.5 overflow-hidden rounded-full bg-muted">
-                      {data.filter(slice => slice.value).sort((a, b) => b.value - a.value).map(slice =>
+                      {data.filter(slice => slice.value > 0).sort((a, b) => b.value - a.value).map(slice =>
                         <span key={slice.id} style={{ flex: slice.value, backgroundColor: slice.color }} />)}
                     </span>
                   </Button>
@@ -163,18 +165,18 @@ export function Operations({ budget, month, today, setMonth, editable, onEdit, o
                   <h2 className="month-fade min-w-0 font-medium">
                     <strong style={{ viewTransitionName: `summary-${view}` }}
                       className={cn('block wrap-anywhere text-2xl tracking-tight tabular-nums sm:text-3xl', summary.tone)}>
-                      {summary.sign}{money(totals[view])}
+                      {summary.sign}{money(Math.abs(totals[view]))}
                     </strong>
                     {summary.title}
                   </h2>
                   <Button autoFocus={focusView === view} size="icon" variant="ghost" className="bg-muted" aria-label="Все операции"
                     onClick={() => changeSummary()}><X /></Button>
                 </div>
-                {totals[view] > 0 ? <OperationsDonut key={visibleMonth} ready={transition.phase === 'enter'} totalAmount={totals[view]}
-                  data={summary.data.filter(slice => slice.value > 0).sort((a, b) => b.value - a.value)}
+                {chartTotal > 0 ? <OperationsDonut key={visibleMonth} ready={transition.phase === 'enter'} totalAmount={chartTotal}
+                  data={chartData}
                   selected={selected?.id} onSelect={setFilter} />
                   : <p className="month-fade py-5 text-center text-muted-foreground">
-                    {view === 'income' ? 'В этом месяце нет поступлений' : 'В этом месяце нет расходов'}
+                    {view === 'income' ? 'В этом месяце нет поступлений' : totals.expenses < 0 ? 'Возвраты превысили расходы' : 'Расходы за месяц равны нулю'}
                   </p>}
               </CardContent>
             </Card>}
@@ -225,11 +227,12 @@ function OperationRows({ budget, operations, editable, onEdit, receiptOperationI
     {operations.map((operation) => {
       const category = budget.categories.find(({ id }) => id === operation.categoryId)
       const hasReceipt = receiptOperationIds?.includes(operation.id)
-      const incoming = operation.kind === 'income'
-      const expense = isExpense(operation.kind)
-      const title = operation.note || category?.name || kindLabels[operation.kind]
+      const refund = operation.amount < 0
+      const incoming = operation.kind === 'income' || refund
+      const expense = !refund && isExpense(operation.kind)
+      const title = (refund ? 'Возврат · ' : '') + (operation.note || category?.name || kindLabels[operation.kind])
       const subtitle = onEdit ? (category?.name !== title && category?.name) || kindLabels[operation.kind] : formatDay(operation.date)
-      const amount = `${incoming ? '+' : expense ? '−' : ''}${money(operation.amount)}`
+      const amount = `${incoming ? '+' : expense ? '−' : ''}${money(Math.abs(operation.amount))}`
       const icon = <OperationIcon kind={operation.kind} categoryId={category?.icon ?? category?.id} />
       const amountClass = cn('wrap-anywhere text-base font-bold tabular-nums', incoming && 'text-success', expense && 'text-destructive')
       const rowClass = 'grid grid-cols-[auto_minmax(0,1fr)_fit-content(45%)] items-center gap-x-2 py-3 sm:gap-x-4'

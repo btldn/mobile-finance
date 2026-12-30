@@ -6,7 +6,7 @@ import { db, getBudget, putBudget, withBudgetTransaction } from './server'
 import { budgetSchema } from './validation'
 import {
   catalogImpact, prepareCatalog, classificationSchema, classify, initialClassification, itemSchema, parseReceiptQr, productKey, receiptSchema,
-  savedReceiptSchema, NONFOOD, REVIEW, type Classification, type Receipt, type SavedReceipt,
+  savedReceiptSchema, receiptExpense, NONFOOD, REVIEW, type Classification, type Receipt, type SavedReceipt,
 } from './receipts'
 
 export class ReceiptError extends Error {
@@ -14,7 +14,7 @@ export class ReceiptError extends Error {
 }
 
 type QueryClient = ReturnType<typeof db> | PoolClient
-type ReceiptLink = { operationId: string; receipt: Pick<Receipt, 'date' | 'total'> }
+type ReceiptLink = { operationId: string; receipt: Pick<Receipt, 'date' | 'total' | 'refund'> }
 
 export async function listReceipts(client: QueryClient, month?: string) {
   const result = await client.query<SavedReceipt>(
@@ -44,10 +44,14 @@ export async function readReceiptMonth(month: string) {
 
 function checkLinks(budget: Budget, receipts: ReceiptLink[]) {
   const operations = new Map(budget.operations.map((entry) => [entry.id, entry]))
+  const refunds = new Set(receipts.filter(link => link.receipt.refund).map(link => link.operationId))
+  if (budget.operations.some(op => op.amount < 0 && !refunds.has(op.id))) {
+    throw new ReceiptError('У возврата должен быть чек.', 409)
+  }
   for (const { operationId, receipt } of receipts) {
     const operation = operations.get(operationId)
     if (operation?.kind !== 'expense' ||
-        operation.date !== receipt.date || operation.amount !== receipt.total) {
+        operation.date !== receipt.date || operation.amount !== receiptExpense(receipt)) {
       throw new ReceiptError('Для чека нужен расход с той же датой и суммой.', 409)
     }
   }
@@ -56,7 +60,7 @@ function checkLinks(budget: Budget, receipts: ReceiptLink[]) {
 export function saveBudgetWithReceiptLinks(budget: Budget, revision: number) {
   return withBudgetTransaction(async (client) => {
     const links = await client.query<ReceiptLink>(`
-      SELECT operation_id AS "operationId", jsonb_build_object('date', date, 'total', receipt->'total') AS receipt
+      SELECT operation_id AS "operationId", jsonb_build_object('date', date, 'total', receipt->'total', 'refund', receipt->'refund') AS receipt
       FROM mobile_finance.receipts`)
     checkLinks(budget, links.rows)
     return putBudget(budget, revision, client)
@@ -90,7 +94,7 @@ function sign(receipt: Receipt, expires: number) {
 }
 
 const providerResult = z.object({
-  operationType: z.literal(1),
+  operationType: z.literal([1, 2]),
   totalSum: z.number().int(),
   items: z.array(itemSchema).max(500),
   user: z.string().optional(),
@@ -100,7 +104,7 @@ const providerResult = z.object({
 export async function lookupReceipt(qrraw: string) {
   const qr = parseReceiptQr(qrraw)
   if (!qr) throw new ReceiptError('QR-код не похож на кассовый чек.')
-  if (qr.operation !== '1') throw new ReceiptError('Сейчас поддерживаются только чеки покупки.')
+  if (qr.operation !== '1' && qr.operation !== '2') throw new ReceiptError('Поддерживаются только покупки и возвраты покупок.')
   const duplicate = await db().query<{ date: string }>('SELECT date::text AS date FROM mobile_finance.receipts WHERE id = $1', [qr.id])
   if (duplicate.rows.length) return { existing: { id: qr.id, date: duplicate.rows[0].date } }
 
@@ -124,9 +128,10 @@ export async function lookupReceipt(qrraw: string) {
   if (result?.code !== 1) throw new ReceiptError('Сервис не нашёл чек по этим реквизитам.', 422)
 
   const parsed = providerResult.safeParse(result.data?.json)
-  if (!parsed.success || parsed.data.totalSum !== qr.total) throw new ReceiptError('Данные сервиса не совпали с реквизитами чека.', 422)
+  if (!parsed.success || parsed.data.operationType !== Number(qr.operation) || parsed.data.totalSum !== qr.total) throw new ReceiptError('Данные сервиса не совпали с реквизитами чека.', 422)
   const { user, retailPlace, items } = parsed.data
   const receipt = receiptSchema.safeParse({
+    ...(qr.operation === '2' && { refund: true }),
     id: qr.id, date: qr.date, time: qr.time, total: qr.total, store: retailPlace?.trim() || user?.trim() || 'Магазин', items,
   })
   if (!receipt.success) throw new ReceiptError('Позиции чека не сошлись с итогом. Чек не сохранён.', 422)
@@ -161,6 +166,7 @@ export function mutateReceipts(action: z.infer<typeof receiptAction>, preview = 
         if (entries.some((entry) => entry.receipt.id === receipt.id)) throw new ReceiptError('Этот чек уже сохранён.', 409)
         checkTypes(types, current)
         if (types.length !== receipt.items.length) throw new ReceiptError('Проверь типы позиций.')
+        if (receipt.refund && action.operationId) throw new ReceiptError('Возврат сохраняется отдельной операцией.')
         const operationId = action.operationId ?? 'receipt-' + receipt.id
         if (entries.some((entry) => entry.operationId === operationId)) throw new ReceiptError('К расходу уже привязан чек.', 409)
         if (!action.operationId) {
@@ -170,10 +176,10 @@ export function mutateReceipts(action: z.infer<typeof receiptAction>, preview = 
             }
             budget.categories.push({ id: 'food', name: 'Продукты', limit: 0 })
           }
-          budget.operations.push({ id: operationId, kind: 'expense', categoryId: 'food', date: receipt.date, amount: receipt.total, note: receipt.store })
+          budget.operations.push({ id: operationId, kind: 'expense', categoryId: 'food', date: receipt.date, amount: receiptExpense(receipt), note: receipt.store })
         }
         const nextEntry = { receipt, operationId, types }
-        checkLinks(budget, [nextEntry])
+        checkLinks(budget, [...entries, nextEntry])
         await writeReceipt(client, nextEntry)
         const overrides = receipt.items.flatMap((item, index) =>
           types[index] === classify(item.name, current) ? [] : [[productKey(item.name), types[index]] as const])
@@ -207,6 +213,7 @@ export function mutateReceipts(action: z.infer<typeof receiptAction>, preview = 
       }
       case 'delete':
         if (!entry) throw new ReceiptError('Чек не найден.', 404)
+        if (entry.receipt.refund && action.keepOperation) throw new ReceiptError('Удали возврат вместе с чеком.')
         await client.query('DELETE FROM mobile_finance.receipts WHERE id = $1', [entry.receipt.id])
         if (!action.keepOperation) budget.operations = budget.operations.filter(({ id }) => id !== entry.operationId)
         break

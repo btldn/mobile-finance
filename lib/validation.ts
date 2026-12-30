@@ -4,7 +4,8 @@ import { absenceDays, absencePayments, defaultHireDate, iconLabels, initialBudge
 const id = z.string().regex(/^[a-z0-9-]{1,64}$/)
 const month = z.string().regex(/^(?:19|20|21)\d{2}-(?:0[1-9]|1[0-2])$/)
 const date = z.iso.date().regex(/^(?:19|20|21)\d{2}-/)
-const amount = z.number().int().min(0).max(99_999_999_999)
+const signedAmount = z.number().int().min(-99_999_999_999).max(99_999_999_999)
+const amount = signedAmount.min(0)
 const name = z.string().trim().min(1).max(80)
 const kind = z.enum(['income', 'expense', 'reserve', 'savings', 'rent'])
 
@@ -16,7 +17,7 @@ export const budgetSchema = z.object({
   monthlyLimits: z.record(month, z.record(id, amount)),
   templates: z.array(z.object({ id, name, kind, amount, day: z.number().int().min(1).max(31), categoryId: id.optional() })),
   operations: z.array(z.object({
-    id, kind, date, amount: amount.min(1), note: z.string().max(240), categoryId: id.optional(),
+    id, kind, date, amount: signedAmount.refine(value => value !== 0), note: z.string().max(240), categoryId: id.optional(),
     event: z.object({ templateId: id, month, skipSavings: z.boolean().optional() }).optional(),
   })).max(10000),
   forecast: z.object({
@@ -102,6 +103,11 @@ export const budgetSchema = z.object({
     }
   }
   for (const operation of budget.operations) {
+    if (operation.amount < 0 && (operation.kind !== 'expense' || operation.categoryId !== 'food' ||
+        operation.event || !operation.id.startsWith('receipt-'))) {
+      reject('Отрицательная сумма допустима только для чека возврата.')
+      break
+    }
     if (operations.has(operation.id)) {
       reject('В журнале есть повторяющиеся операции.')
       break

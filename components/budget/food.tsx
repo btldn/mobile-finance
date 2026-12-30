@@ -48,6 +48,12 @@ function cacheMonth(month: string, value: ReceiptMonth) {
   writeLocal(foodCacheKey, JSON.stringify(Object.fromEntries([[month, value], ...rest.slice(0, 5)])))
 }
 
+function ReceiptAmount({ receipt }: { receipt: Receipt }) {
+  return receipt.refund
+    ? <span className="text-success">Возврат +{money(receipt.total)}</span>
+    : <>{money(receipt.total)}</>
+}
+
 function rows(entries: SavedReceipt[]) {
   return entries.flatMap((entry) => groupItems(entry).map((item) => ({
     ...item, date: entry.receipt.date, store: entry.receipt.store,
@@ -153,6 +159,7 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
   for (const { type, sum } of itemRows) {
     if (type !== NONFOOD && type !== REVIEW) totals.set(type, (totals.get(type) ?? 0) + sum)
   }
+  const hasNegativeType = [...totals.values()].some(value => value < 0)
   const pendingTotal = itemRows.filter(({ type }) => type === REVIEW).reduce((sum, item) => sum + item.sum, 0)
   const linked = new Set(monthData?.linkedOperationIds)
   const manual = budget.operations.filter((op) =>
@@ -266,7 +273,7 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
               <p className="text-3xl font-bold tabular-nums">{money(foodTotal)}</p>
               {previousTotal !== undefined && <p className="text-muted-foreground">К прошлому месяцу {foodTotal > previousTotal ? '+' : ''}{money(foodTotal - previousTotal)}</p>}
               {manual > 0 && <p>Без детализации · {money(manual)}</p>}
-              {pendingTotal > 0 && <p>Требует проверки · {money(pendingTotal)}</p>}
+              {itemRows.some(item => item.type === REVIEW) && <p>Требует проверки · {money(pendingTotal)}</p>}
             </Card>
             {totals.size === 0 && <p className="text-muted-foreground">В этом месяце пока нет продуктов с назначенным типом.</p>}
             {[...totals].sort((a, b) => b[1] - a[1] || nameOf(a[0], catalog).localeCompare(nameOf(b[0], catalog), 'ru')).map(([type, sum]) =>
@@ -276,7 +283,7 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
                   <span className="grid min-w-0 gap-0.5">
                     <span className="wrap-anywhere">{nameOf(type, catalog)}</span>
                     <span className="wrap-anywhere text-sm font-medium tabular-nums">
-                      {money(sum)} <span className="text-muted-foreground">· {percent.format(foodTotal ? sum / foodTotal : 0)}</span>
+                      {money(sum)} {foodTotal > 0 && !hasNegativeType && <span className="text-muted-foreground">· {percent.format(sum / foodTotal)}</span>}
                     </span>
                   </span>
                 </span>}>
@@ -293,7 +300,7 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
                 <Button variant="ghost" className="h-auto min-h-16 w-full justify-between px-4 py-2 text-left whitespace-normal"
                   onClick={() => { onClearOperation(); setDetail(receipt.id); setError('') }}>
                   <span>{receipt.store}<br /><span className="text-muted-foreground"><ReceiptDate date={receipt.date} /> · {receipt.items.length} поз.{types.includes(REVIEW) ? ' · Требует проверки' : ''}</span></span>
-                  <span className="shrink-0 tabular-nums">{money(receipt.total)}</span>
+                  <span className="text-right tabular-nums"><ReceiptAmount receipt={receipt} /></span>
                 </Button>
               </Card>)}
             {!entries.length && <p className="text-muted-foreground">За этот месяц нет чеков.</p>}
@@ -303,9 +310,9 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
       </div>
     </div>
     <ResponsiveDialog open={scan} onClose={() => { setScan(false); setError('') }} busy={busy}
-      title={preview ? 'Проверь чек' : 'Сканировать чек'}>
+      title={preview?.receipt.refund ? 'Проверь чек возврата' : preview ? 'Проверь чек' : 'Сканировать чек'}>
       {preview && catalog ? <div className="grid grid-cols-1 gap-3 wrap-anywhere">
-        <p>{preview.receipt.store} · <ReceiptDate date={preview.receipt.date} /> · <strong>{money(preview.receipt.total)}</strong></p>
+        <p>{preview.receipt.store} · <ReceiptDate date={preview.receipt.date} /> · <strong><ReceiptAmount receipt={preview.receipt} /></strong></p>
         <div className="divide-y divide-border">
           {preview.receipt.items.map((item, index) => <div key={index} className="grid grid-cols-1 gap-1 py-2">
             <p>{item.name} · {money(item.sum)}</p>
@@ -331,17 +338,17 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
           setMonth(preview.receipt.date.slice(0, 7))
           setView('history')
           setDetail(preview.receipt.id)
-        })}>{operationId === '' ? 'Сохранить чек и создать расход' : 'Привязать чек к расходу'}</Button>
+        })}>{preview.receipt.refund ? 'Сохранить возврат' : operationId === '' ? 'Сохранить чек и создать расход' : 'Привязать чек к расходу'}</Button>
         <Button variant="outline" disabled={busy} onClick={() => { setPreview(undefined); setError('') }}>Другой QR-код</Button>
       </div> : scan && <ReceiptScanner onRead={(value) => void lookup(value)} busy={busy} />}
       {scan && error && <p role="alert" className="mt-2 text-destructive">{error}</p>}
     </ResponsiveDialog>
     <ResponsiveDialog open={Boolean(selected && catalog)} onClose={closeDetail} busy={busy} title={selected?.receipt.store ?? 'Чек'}>
       {selected && catalog && <div className="grid grid-cols-1 gap-3 wrap-anywhere">
-        <p><ReceiptDate date={selected.receipt.date} /> · {selected.receipt.time} · <strong>{money(selected.receipt.total)}</strong></p>
+        <p><ReceiptDate date={selected.receipt.date} /> · {selected.receipt.time} · <strong><ReceiptAmount receipt={selected.receipt} /></strong></p>
         <p className="text-sm text-muted-foreground">
           Продукты · {money(totalFood({ entries: [selected], catalog, linkedOperationIds: [], revision }) ?? 0)}
-          {' · Не еда · '}{money(selected.receipt.items.reduce((sum, item, i) => selected.types[i] === NONFOOD ? sum + item.sum : sum, 0))}
+          {' · Не еда · '}{money(selected.receipt.items.reduce((sum, item, i) => selected.types[i] === NONFOOD ? sum + (selected.receipt.refund ? -item.sum : item.sum) : sum, 0))}
           {selected.types.includes(REVIEW) && ' · Есть позиции для проверки'}
         </p>
         {editing ? <div className="divide-y divide-border">
@@ -371,12 +378,12 @@ export function Food({ budget, revision, month, setMonth, online, editable, onWr
           <Button variant="outline" disabled={!canWrite} onClick={() => { setConfirmDelete(true); setError('') }}>Удалить чек</Button>
         </>}
         {confirmDelete && <div className="grid gap-2 rounded-xl border border-border p-3">
-          <p>Что сделать со связанным расходом?</p>
-          {[true, false].map((keepOperation) => <Button key={String(keepOperation)} variant={keepOperation ? 'outline' : 'destructive-solid'}
+          <p>{selected.receipt.refund ? 'Удалить чек вместе с возвратом?' : 'Что сделать со связанным расходом?'}</p>
+          {(selected.receipt.refund ? [false] : [true, false]).map((keepOperation) => <Button key={String(keepOperation)} variant={keepOperation ? 'outline' : 'destructive-solid'}
             disabled={!canWrite} onClick={() => void run(async () => {
               await onWrite({ action: 'delete', id: selected.receipt.id, keepOperation })
               closeDetail()
-            })}>{keepOperation ? 'Удалить чек, оставить расход' : 'Удалить чек и расход'}</Button>)}
+            })}>{selected.receipt.refund ? 'Удалить чек и возврат' : keepOperation ? 'Удалить чек, оставить расход' : 'Удалить чек и расход'}</Button>)}
           <Button variant="ghost" onClick={() => setConfirmDelete(false)} disabled={busy}>Отмена</Button>
         </div>}
         {!scan && !manage && error && <p role="alert" className="text-destructive">{error}</p>}

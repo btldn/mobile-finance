@@ -2,8 +2,10 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   catalogImpact, prepareCatalog, redirectTypes, classify, defaultTypes, groupItems, initialClassification, isWeightedItem, NONFOOD, parseReceiptQr,
-  productKey, receiptSchema, REVIEW,
+  productKey, receiptExpense, receiptSchema, REVIEW,
 } from '../lib/receipts.ts'
+
+import { receiptMatches } from '../lib/statement.ts'
 
 const raw = 't=20260901T1810&s=287.97&fn=1111222233334444&i=102&fp=12345678&n=1'
 const fixture = {
@@ -15,6 +17,20 @@ const fixture = {
     { name: 'Доставка', price: 4999, quantity: 1, sum: 4999 },
   ],
 }
+
+test('Чек возврата уменьшает расходы по позициям и не привязывается к покупке', () => {
+  assert.equal(parseReceiptQr(raw.replace('&n=1', '&n=2'))?.operation, '2')
+  const receipt = receiptSchema.parse({ ...fixture, refund: true })
+  const entry = { receipt, types: ['a', 'a', 'b', NONFOOD], operationId: 'receipt-' + receipt.id }
+  assert.equal(receiptExpense(fixture), 28797)
+  assert.equal(receiptExpense(receipt), -28797)
+  assert.deepEqual(groupItems(entry).map(item => item.sum), [-2198, -21600, -4999])
+  assert.equal(catalogImpact([entry], { a: REVIEW }).review, -2198)
+  assert.equal(receipt.items[0].sum, 1099)
+  assert.deepEqual(receiptMatches([{ id: 'buy', kind: 'expense', amount: receipt.total,
+    date: receipt.date, note: '', categoryId: 'food' }], new Set(), receipt), [])
+  assert.equal(receiptSchema.safeParse({ ...receipt, total: -28797 }).success, false)
+})
 
 test('reads the QR and rejects invalid dates or extra fields', () => {
   assert.deepEqual(parseReceiptQr(raw), {

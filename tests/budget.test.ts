@@ -4,6 +4,28 @@ import { absencePayments, refreshVacationRates, sickDaily, sickEstimate, vacatio
 import { deleteCategory, budgetHistory, categoryTotals, dashboard, eventsForMonth, initialBudget, ledger, monthlyComparison, monthlyPlan, parseMoney, payoutLimitsForMonth, payoutPeriod, scheduledDate, setSavingsSkipped, shiftMonth, workingDays, type Budget } from '../lib/budget.ts'
 import { backupSchema, budgetSchema } from '../lib/validation.ts'
 
+test('Частичный возврат уменьшает расход, остаток возврата учитывается датой нового чека', () => {
+  const budget = structuredClone(initialBudget)
+  const base = { kind: 'expense' as const, categoryId: 'food', note: '' }
+  const before = ledger(budget, '2026-12-31').spendable
+  budget.operations.push(
+    { ...base, id: 'buy', date: '2026-11-28', amount: 1099 },
+    { ...base, id: 'receipt-1111222233334444-1-2', date: '2026-11-29', amount: -399 },
+    { ...base, id: 'receipt-1111222233334444-2-3', date: '2026-12-01', amount: -700 },
+  )
+  assert.ok(budgetSchema.safeParse(budget).success)
+  assert.equal(ledger(budget, '2026-11-30').spendable, before - 700)
+  assert.equal(ledger(budget, '2026-12-31').spendable, before)
+  const food = budget.categories.find(c => c.id === 'food')!
+  assert.equal(categoryTotals(budget, food, '2026-11').spent, 700)
+  assert.equal(categoryTotals(budget, food, '2026-12').spent, -700)
+  const { actual } = monthlyComparison(budget, '2026-12', '2026-12-31')
+  assert.equal(actual?.income, 0)
+  assert.equal(actual?.expenses, -700)
+  budget.operations[0].amount = -1099
+  assert.equal(budgetSchema.safeParse(budget).success, false)
+})
+
 test('Сводка расходов учитывает аренду и копейки только за выбранный месяц, исключает переводы и доходы', () => {
   const budget = structuredClone(initialBudget)
   const base = { date: '2026-12-10', note: '' }

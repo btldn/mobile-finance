@@ -25,7 +25,8 @@ const entry = z.union([
   })),
 ])
 type Entry = z.output<typeof entry>
-export function receiptMatches(operations: Operation[], linked: ReadonlySet<string>, receipt: { date: string; total: number }) {
+export function receiptMatches(operations: Operation[], linked: ReadonlySet<string>, receipt: { date: string; total: number; refund?: boolean }) {
+  if (receipt.refund) return []
   return operations.filter(op => op.kind === 'expense' && op.date === receipt.date &&
     op.amount === receipt.total && !linked.has(op.id))
 }

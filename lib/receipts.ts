@@ -74,6 +74,7 @@ export const receiptSchema = z.object({
   store: z.string().trim().min(1).max(240),
   date: z.iso.date(),
   time: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+  refund: z.literal(true).optional(),
   total: cents.min(1),
   items: z.array(itemSchema).min(1).max(500),
 }).refine(({ items, total }) => items.reduce((sum, item) => sum + item.sum, 0) === total)
@@ -88,6 +89,10 @@ export type Receipt = z.infer<typeof receiptSchema>
 export type SavedReceipt = z.infer<typeof savedReceiptSchema>
 export type ReceiptMonth = { entries: SavedReceipt[]; linkedOperationIds: string[]; catalog: Classification; revision: number }
 
+export function receiptExpense(receipt: Pick<Receipt, 'refund' | 'total'>) {
+  return receipt.refund ? -receipt.total : receipt.total
+}
+
 export function isWeightedItem(item: Receipt['items'][number]) {
   return /(?:весов|\bкг$)/iu.test(item.name) || !Number.isInteger(item.quantity)
 }
@@ -100,7 +105,7 @@ export function groupItems({ receipt, types }: SavedReceipt) {
     const current = groups.get(key)
     groups.set(key, current ? { ...current, quantity: current.quantity + item.quantity, sum: current.sum + item.sum } : { ...item, type })
   }
-  return [...groups.values()]
+  return [...groups.values()].map(item => receipt.refund ? { ...item, sum: -item.sum } : item)
 }
 
 export function parseReceiptQr(raw: string) {
@@ -152,7 +157,7 @@ export function catalogImpact(entries: SavedReceipt[], moves: Record<string, str
     const before = positions
     types.forEach((type, index) => {
       if (!Object.hasOwn(moves, type)) return
-      const { sum } = receipt.items[index]
+      const sum = receipt.items[index].sum * (receipt.refund ? -1 : 1)
       const month = months[receipt.date.slice(0, 7)] ??= { amount: 0, review: 0 }
       positions++
       amount += sum
